@@ -8,7 +8,7 @@ import { getAuth, GoogleAuthProvider, signInWithPopup, signInWithCredential, onA
 import {
   initializeFirestore, persistentLocalCache, persistentMultipleTabManager, CACHE_SIZE_UNLIMITED,
   collection, query, where, onSnapshot, getDocsFromCache, getDocFromCache, doc, writeBatch, serverTimestamp, Timestamp,
-  connectFirestoreEmulator, setDoc, addDoc, waitForPendingWrites
+  connectFirestoreEmulator, setDoc, addDoc, waitForPendingWrites, disableNetwork, enableNetwork
 } from 'firebase/firestore';
 import { COLL, emptyStore, defaultConfig } from './logic.js';
 
@@ -79,6 +79,14 @@ export async function start(onDenied) {
     if (d.exists() && !d.metadata.hasPendingWrites) { applyConfig(d.data()); changed(); }
   }, e => handleErr(e, onDenied)));
   track(waitForPendingWrites(fs)); // saves made offline before the app was closed
+}
+/** Reconnect now (phones can wait a long time before retrying after the internet comes back). */
+let kicking = false;
+export async function reconnect() {
+  if (!fs || kicking || !navigator.onLine) return;
+  kicking = true;
+  try { await disableNetwork(fs); await enableNetwork(fs); } catch (e) { /* ignore */ }
+  kicking = false;
 }
 export function stop() { unsubs.splice(0).forEach(u => u()); }
 

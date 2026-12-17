@@ -8,7 +8,7 @@ nav a { color: #d7ebe6; text-decoration: none; padding: 6px 10px; border-radius:
 nav a.on, nav a:hover { background: rgba(255,255,255,.16); color: #fff; }
 header select { padding: 4px 6px; border-radius: 6px; border: 0; width: auto; }
 header .muted { color: #bcd9d2; }
-.sync { font-size: 13px; padding: 3px 9px; border-radius: 99px; background: rgba(255,255,255,.15); }
+.sync { cursor: pointer; font-size: 13px; padding: 3px 9px; border-radius: 99px; background: rgba(255,255,255,.15); }
 .sync.off { background: #ffd58a; color: #4a3200; } .sync.wait { background: #cfe3ff; color: #123; } .sync.bad { background: #ffd2cf; color: #600; }
 main { max-width: 1200px; margin: 0 auto; padding: 16px; }
 h2 { margin: 6px 0 10px; font-size: 21px; } h3 { margin: 0 0 8px; font-size: 16px; } h4 { grid-column: 1 / -1; margin: 10px 0 0; padding-top: 8px; border-top: 1px solid var(--line); color: var(--g); }

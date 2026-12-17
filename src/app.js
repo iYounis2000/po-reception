@@ -21,7 +21,9 @@ function boot() {
   });
   DB.onChange(() => { if ($('#app').hidden) return; render(); });
   DB.onSync(drawSync);
-  window.addEventListener('online', () => drawSync(DB.sync));
+  window.addEventListener('online', () => { drawSync(DB.sync); DB.reconnect(); });
+  document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') DB.reconnect(); });
+  $('#sync').addEventListener('click', () => { DB.reconnect(); toast('Trying to connect…'); });
   window.addEventListener('offline', () => drawSync(DB.sync));
   registerSW();
 }
