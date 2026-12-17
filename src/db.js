@@ -125,7 +125,9 @@ export function saveConfig(c) {
 }
 export function saveAccess(emails) {
   store.cfg.emails = emails; changed();
-  track(setDoc(doc(fs, 'config', 'access'), { emails, _u: serverTimestamp() }));
+  const p = setDoc(doc(fs, 'config', 'access'), { emails, _u: serverTimestamp() });
+  track(p);
+  return p;
 }
 export function watchAccess(fn) {
   return onSnapshot(doc(fs, 'config', 'access'), d => fn(d.exists() ? (d.data().emails || []) : []), () => fn(null));

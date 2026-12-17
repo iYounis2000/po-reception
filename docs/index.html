@@ -34,7 +34,8 @@
     <button class="primary big" data-act="login">Sign in with Google</button>
     <p class="muted small">You need internet the first time. After that the app also works offline on this device.</p></div>
   <div id="denied" class="center" hidden><h1>Not allowed</h1><p><b id="deniedEmail"></b> is not on the list of users.</p>
-    <p>Ask the admin to add this email in <b>Settings → Who can use the app</b>.</p><button data-act="logout">Sign out</button></div>
+    <p>Ask the admin to add this email in <b>Settings → Who can use the app</b>.</p>
+    <p class="muted small">This page checks again every 20 seconds.</p><button class="primary" data-act="reload">Try again</button> <button data-act="logout">Sign out / use another account</button></div>
   <div id="app" hidden><div id="main"></div></div>
 </main>
 

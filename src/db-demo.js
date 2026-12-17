@@ -21,5 +21,5 @@ export async function start() {
 export function stop() {}
 export function save(writes) { const KEY_OF = Object.fromEntries(Object.entries(COLL).map(([k, c]) => [c, k])); writes.forEach(([c, id, d]) => store[KEY_OF[c]].set(id, Object.assign({}, d))); changed(); }
 export function saveConfig(c) { store.cfg = Object.assign({}, store.cfg, c); changed(); }
-export function saveAccess(emails) { store.cfg.emails = emails; changed(); }
+export function saveAccess(emails) { store.cfg.emails = emails; changed(); return Promise.resolve(); }
 export function watchAccess(fn) { setTimeout(() => fn(store.cfg.emails || ['demo@example.org']), 0); return () => {}; }

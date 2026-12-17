@@ -28,7 +28,11 @@ function boot() {
 function screen(name) {
   ['setup', 'loading', 'login', 'denied', 'app'].forEach(n => { $('#' + n).hidden = n !== name; });
   $('#topbar').hidden = name !== 'app';
-  if (name === 'denied') $('#deniedEmail').textContent = (DB.user() || {}).email || '';
+  if (name === 'denied') {
+    $('#deniedEmail').textContent = (DB.user() || {}).email || '';
+    // try again by itself: the admin may add this email in a moment
+    clearTimeout(screen.retry); screen.retry = setTimeout(() => location.reload(), 20000);
+  }
   if (name === 'app') { fillBranch(); render(); }
 }
 document.addEventListener('click', e => {
@@ -509,7 +513,10 @@ const ACT = {
   },
   saveEmails: () => {
     const e = uniqL($('#emailsTxt').value.split(/[\s,;]+/).map(x => x.trim().toLowerCase()).filter(x => x.includes('@')));
-    DB.saveAccess(e); toast('Users saved (only works for the admin)');
+    if (!e.length) throw new P.UserError('Write at least one email.');
+    toast('Saving users…');
+    DB.saveAccess(e).then(() => toast('Users saved: ' + e.length + ' email(s). They can sign in now.'))
+      .catch(err => toast(err.code === 'permission-denied' ? 'Not saved: only the admin (the email in the Firebase rules) can change users.' : 'Not saved: ' + (err.code || err.message), true));
   }
 };
 document.addEventListener('input', e => {
