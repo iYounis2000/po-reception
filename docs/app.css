@@ -56,6 +56,7 @@ dialog h3 { font-size: 19px; margin-bottom: 2px; }
 .field { display: flex; flex-direction: column; gap: 3px; font-size: 14px; }
 .field > span { color: var(--mut); font-size: 13px; } .field i { color: var(--bad); font-style: normal; }
 .field.wide, .field:has(.chips) { grid-column: 1 / -1; }
+p.wide { grid-column: 1 / -1; margin: 0; }
 .field.check { flex-direction: row; align-items: center; gap: 8px; } .field.check input { width: auto; }
 .chips { display: flex; flex-wrap: wrap; gap: 6px; }
 .ch { display: inline-flex; align-items: center; padding: 6px 12px; border: 1px solid #b9c5c1; border-radius: 99px; cursor: pointer; user-select: none; background: #fff; font-size: 14px; }
