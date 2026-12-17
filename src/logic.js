@@ -1,0 +1,718 @@
+/**
+ * P&O Reception — business rules (v4, web app).
+ * Same rules as the v3.3 Apps Script app, but pure functions over the data kept in memory,
+ * so everything is instant and works offline.
+ *
+ * Rules: National ID is the key · one event = one row · nothing deleted (Status = Voided)
+ *        · calculated fields are never typed.
+ */
+
+export const APP_VERSION = '4.0';
+export const TZ = 'Asia/Gaza';
+
+/* ───────────── Collections (one per table) ───────────── */
+export const COLL = {
+  bens: 'beneficiaries', visits: 'visits', assess: 'assessments', appts: 'appointments',
+  work: 'deviceWork', refs: 'referrals', closures: 'closures', docs: 'documents'
+};
+// row-ID field and date field of each event table
+export const EVENTS = {
+  visits: { id: 'VisitID', prefix: 'V', date: 'VisitDate', label: 'Visit' },
+  assess: { id: 'AssessID', prefix: 'A', date: 'AssessDate', label: 'Assessment' },
+  appts: { id: 'ApptID', prefix: 'AP', date: 'ApptDate', label: 'Appointment' },
+  work: { id: 'WorkID', prefix: 'W', date: 'WorkDate', label: 'Device work' },
+  refs: { id: 'RefID', prefix: 'R', date: 'RefDate', label: 'Referral' },
+  closures: { id: 'ClosureID', prefix: 'C', date: 'ClosureDate', label: 'Closure' },
+  docs: { id: 'DocID', prefix: 'D', date: 'DocDate', label: 'Document' }
+};
+
+export const BEN_FIELDS = ['NationalID', 'FullName', 'Phone', 'Phone2', 'Address', 'Branch', 'RegDate',
+  'Gender', 'DateOfBirth', 'BirthYear', 'AgeAtReg', 'AgeGroupAtReg', 'AmputationLevel', 'Side', 'Cause',
+  'AmputationDate', 'HospitalName', 'ReferralSource', 'GeneralAssessmentInSurveyCTO', 'AssignedPhysio',
+  'DocsFolder', 'Notes', 'RecordStatus', 'CreatedAt', 'UpdatedAt'];
+export const COMPLETE_FIELDS = ['Gender', 'DateOfBirth', 'AmputationLevel', 'Side', 'ReferralSource', 'GeneralAssessmentInSurveyCTO'];
+
+export const DEFAULT_LISTS = {
+  Branch: ['KH', 'ZW'],
+  Center: ['Nahla', 'Other'],
+  Phase: ['Temporary', 'Definitive'],
+  Donor: ['BMZ YPP', 'GFFO', 'Mofa Lux AVR', 'CDCS_2024'],
+  SessionTypes: ['Assessment', 'Casting / Measurement', 'Fitting', 'Adjustment', 'Pre-prosthetic training',
+    'Post-prosthetic training', 'Gait training', 'Physiotherapy', 'MHPSS session'],
+  MHPSSFormat: ['Individual', 'Group', 'Integrated'],
+  Roles: ['P&O technician', 'Technical Officer', 'Physio', 'MHPSS'],
+  AssessOutcome: ['Eligible', 'Not eligible now', 'Needs review'],
+  AssessAction: ['Start casting', 'Waiting list', 'Pre-prosthetic training first', 'Repair', 'Refer out', 'Out of criteria', 'Other'],
+  SurgeryType: ['Stump revision', 'Re-amputation', 'Other'],
+  AmputationLevel: ['Below knee', 'Above knee', 'Knee disarticulation', 'Hip disarticulation', 'Partial foot',
+    'Below elbow', 'Above elbow', 'Bilateral', 'Other'],
+  Side: ['Right', 'Left', 'Both'],
+  Gender: ['Male', 'Female'],
+  WorkType: ['New prosthesis', 'Orthosis', 'Assistive device', 'Repair', 'Maintenance'],
+  DeviceSource: ['HI', 'External'],
+  Components: ['Liner', 'Socket', 'Foot', 'Knee joint', 'Pylon', 'Adapter', 'Cotton cap', 'Suspension sleeve'],
+  ClosureReason: ['Comfortable with old prosthesis', 'Received prosthesis from another organization', 'Moved away',
+    'Not reachable', 'Medical reason', 'Deceased', 'Other'],
+  ApptSlot: ['Morning', 'Midday'],
+  ApptPurpose: ['Assessment', 'Casting / Measurement', 'Fitting', 'Delivery', 'Training', 'Repair', 'Follow-up'],
+  DocType: ['Hospital report', 'ID', 'Photo', 'Other'],
+  RefDirection: ['In', 'Out', 'Internal'],
+  RefOutcome: ['Pending', 'Successful', 'Failed', 'Abandoned'],
+  RefOrganization: ['HI/MDR', 'MSF Belgium', 'ICRC', 'Hamad', 'UK-Med', 'Jordanian Hospital'],
+  ReferralSource: [],
+  YesNo: ['Yes', 'No']
+};
+export const DEFAULT_DEPT = {
+  'Assessment': 'P&O', 'Casting / Measurement': 'P&O', 'Fitting': 'P&O', 'Adjustment': 'P&O',
+  'Pre-prosthetic training': 'Rehabilitation', 'Post-prosthetic training': 'Rehabilitation', 'Gait training': 'Rehabilitation',
+  'Physiotherapy': 'Rehabilitation', 'MHPSS session': 'MHPSS'
+};
+export const DEFAULT_STAFF = [
+  { name: 'Muhammad', role: 'P&O technician' }, { name: 'Wissam', role: 'P&O technician' }, { name: 'Zainab', role: 'P&O technician' },
+  { name: 'Hiba', role: 'Technical Officer' }, { name: 'Fadi', role: 'Physio' }, { name: 'Saja', role: 'Physio' }
+];
+export const DEFAULT_SETTINGS = { FlagDays: 30, ChildAgeUnder: 18, DefaultCenter: 'Nahla', DefaultDonor: 'BMZ YPP' };
+
+export function defaultConfig() {
+  return { lists: JSON.parse(JSON.stringify(DEFAULT_LISTS)), deptMap: Object.assign({}, DEFAULT_DEPT),
+    staff: DEFAULT_STAFF.map(s => Object.assign({}, s)), settings: Object.assign({}, DEFAULT_SETTINGS) };
+}
+
+/* ───────────── Helpers ───────────── */
+export class UserError extends Error {}
+const err = m => { throw new UserError(m); };
+
+export function today() {
+  return new Intl.DateTimeFormat('en-CA', { timeZone: TZ, year: 'numeric', month: '2-digit', day: '2-digit' }).format(new Date());
+}
+export function hhmm(iso) {
+  if (!iso) return '';
+  const d = new Date(iso);
+  if (isNaN(d)) return '';
+  return new Intl.DateTimeFormat('en-GB', { timeZone: TZ, hour: '2-digit', minute: '2-digit', hour12: false }).format(d);
+}
+export function ymd(v) {
+  if (v === null || v === undefined) return '';
+  const s = String(v).trim();
+  let m = s.match(/^(\d{4})-(\d{1,2})-(\d{1,2})/);
+  if (m) return m[1] + '-' + m[2].padStart(2, '0') + '-' + m[3].padStart(2, '0');
+  m = s.match(/^(\d{1,2})\/(\d{1,2})\/(\d{4})$/); // dd/mm/yyyy
+  if (m) return m[3] + '-' + m[2].padStart(2, '0') + '-' + m[1].padStart(2, '0');
+  return s;
+}
+const isYmd = s => /^\d{4}-\d{2}-\d{2}$/.test(s);
+export function daysBetween(a, b) { // b - a
+  const p = s => { const m = ymd(s).split('-').map(Number); return Date.UTC(m[0], m[1] - 1, m[2]); };
+  return Math.round((p(b) - p(a)) / 86400000);
+}
+export function addDays(day, n) {
+  const m = day.split('-').map(Number);
+  return new Date(Date.UTC(m[0], m[1] - 1, m[2] + n)).toISOString().slice(0, 10);
+}
+export const asList = v => Array.isArray(v) ? v.map(x => String(x).trim()).filter(Boolean)
+  : String(v || '').split(',').map(x => x.trim()).filter(Boolean);
+const uniq = a => a.filter((x, i) => a.indexOf(x) === i);
+export const blank = v => v === '' || v === null || v === undefined;
+export const isLive = r => r && r.Status !== 'Voided';
+export const normId = id => String(id ?? '').trim().toUpperCase();
+export const isTempId = id => /^T-\d{4,}$/.test(String(id));
+export function normName(s) {
+  return String(s || '').toLowerCase()
+    .replace(/[إأآا]/g, 'ا').replace(/ى/g, 'ي').replace(/ة/g, 'ه').replace(/[\u064B-\u0652]/g, '')
+    .replace(/\s+/g, ' ').trim();
+}
+
+/** Palestinian / Israeli ID: 9 digits with check digit. */
+export function validId(id) {
+  id = String(id).trim();
+  if (!/^\d{9}$/.test(id)) return false;
+  let s = 0;
+  for (let i = 0; i < 9; i++) { let d = Number(id[i]) * ((i % 2) + 1); if (d > 9) d -= 9; s += d; }
+  return s % 10 === 0;
+}
+
+/** Row IDs made on the device, safe offline: V-261217-K3F9 (date + 4 random letters/digits). */
+const ALPH = '23456789ABCDEFGHJKLMNPQRSTUVWXYZ';
+export function newId(prefix, date, exists) {
+  const d = ymd(date).replace(/-/g, '').slice(2);
+  for (;;) {
+    let r = '';
+    const a = new Uint32Array(4); crypto.getRandomValues(a);
+    a.forEach(x => { r += ALPH[x % ALPH.length]; });
+    const id = prefix + '-' + d + '-' + r;
+    if (!exists || !exists(id)) return id;
+  }
+}
+export function newTempId(exists) {
+  for (;;) {
+    const a = new Uint32Array(1); crypto.getRandomValues(a);
+    const id = 'T-' + String(a[0] % 1000000).padStart(6, '0');
+    if (!exists(id)) return id;
+  }
+}
+
+/* ───────────── The data store (in memory, filled from Firestore) ───────────── */
+export function emptyStore() {
+  const S = { cfg: defaultConfig() };
+  Object.keys(COLL).forEach(k => { S[k] = new Map(); });
+  return S;
+}
+export const rows = (S, k) => Array.from(S[k].values());
+const L = S => S.cfg.lists;
+const setting = (S, k) => (S.cfg.settings && !blank(S.cfg.settings[k])) ? S.cfg.settings[k] : DEFAULT_SETTINGS[k];
+export const staffRole = S => Object.fromEntries((S.cfg.staff || []).map(s => [s.name, s.role]));
+
+function checkList(S, listName, value, label) {
+  if (blank(value)) return;
+  const list = (listName === 'Staff' ? (S.cfg.staff || []).map(s => s.name) : L(S)[listName]) || [];
+  asList(value).forEach(v => { if (!list.includes(v)) err((label || listName) + ': "' + v + '" is not in the lists. Add it in Settings → Lists.'); });
+}
+
+export function department(S, types) {
+  const set = new Set(asList(types).map(t => S.cfg.deptMap[t]).filter(Boolean));
+  if (set.has('P&O') && set.has('Rehabilitation')) return 'Both';
+  if (set.has('P&O')) return 'P&O';
+  if (set.has('Rehabilitation')) return 'Rehabilitation';
+  if (set.has('MHPSS')) return 'MHPSS';
+  return '';
+}
+
+/* ───────────── Age & gender (saved on each row) ───────────── */
+export function ageAt(b, day) {
+  day = ymd(day);
+  if (!isYmd(day)) return '';
+  const dob = ymd(b.DateOfBirth);
+  if (isYmd(dob)) {
+    let age = Number(day.slice(0, 4)) - Number(dob.slice(0, 4));
+    if (day.slice(5) < dob.slice(5)) age--;
+    return age < 0 ? '' : age;
+  }
+  const y = String(b.BirthYear || '').trim();
+  if (/^(19|20)\d{2}$/.test(y)) { const a = Number(day.slice(0, 4)) - Number(y); return a < 0 ? '' : a; }
+  return '';
+}
+export const ageGroup = (S, age) => age === '' || age === null || age === undefined ? '' : (Number(age) < Number(setting(S, 'ChildAgeUnder')) ? 'Child' : 'Adult');
+export function demo(S, b, day) { const age = ageAt(b, day); return { Gender: b.Gender || '', AgeAtEvent: age, AgeGroup: ageGroup(S, age) }; }
+
+export function missingFields(b) {
+  return COMPLETE_FIELDS.filter(f => f === 'DateOfBirth' ? (blank(b.DateOfBirth) && blank(b.BirthYear)) : blank(b[f]));
+}
+
+/* ───────────── Changes ───────────── */
+// Each action returns { writes: [[coll, id, data], ...], result } — the caller saves them (to memory + Firestore).
+const nowIso = () => new Date().toISOString();
+
+export function findBen(S, id) { const b = S.bens.get(normId(id)); return b && b.Status !== 'Moved' ? b : null; }
+function requireBen(S, id) { return findBen(S, id) || err('No person with ID ' + id + '. Register them first.'); }
+
+export function search(S, q) {
+  q = String(q || '').trim();
+  if (q.length < 2) return [];
+  const digits = /^[\dTt-]+$/.test(q);
+  const nq = normName(q), dq = q.replace(/\D/g, '');
+  return rows(S, 'bens').filter(b => b.Status !== 'Moved').filter(r => digits
+    ? (r.NationalID.includes(q.toUpperCase()) || (dq.length >= 3 && String(r.Phone || '').replace(/\D/g, '').includes(dq)))
+    : normName(r.FullName).includes(nq)).slice(0, 30);
+}
+
+function validateBen(S, r) {
+  checkList(S, 'Gender', r.Gender); checkList(S, 'AmputationLevel', r.AmputationLevel); checkList(S, 'Side', r.Side);
+  checkList(S, 'Branch', r.Branch);
+  checkList(S, 'YesNo', r.GeneralAssessmentInSurveyCTO, 'General assessment in SurveyCTO');
+  if (r.BirthYear && !/^(19|20)\d{2}$/.test(String(r.BirthYear))) err('Birth year must be 4 digits.');
+  if (!blank(r.DateOfBirth)) {
+    const dob = ymd(r.DateOfBirth);
+    if (!isYmd(dob)) err('Date of birth is not a valid date.');
+    if (dob > today()) err('Date of birth is in the future.');
+    if (dob < '1900-01-01') err('Date of birth is too early. Please check it.');
+    r.DateOfBirth = dob; r.BirthYear = dob.slice(0, 4);
+  }
+}
+
+const EDITABLE_BEN = BEN_FIELDS.filter(f => !['NationalID', 'RegDate', 'AgeAtReg', 'AgeGroupAtReg', 'RecordStatus', 'CreatedAt', 'UpdatedAt'].includes(f));
+
+export function register(S, d) {
+  ['FullName', 'Phone', 'Address', 'Branch'].forEach(f => { if (!String(d[f] || '').trim()) err({ FullName: 'Name', Phone: 'Phone', Address: 'Address', Branch: 'Branch' }[f] + ' is required.'); });
+  let id = normId(d.NationalID);
+  if (!id) {
+    if (!d.noId) err('Enter the National ID, or tick "No ID yet" to use a temporary ID.');
+    id = newTempId(x => S.bens.has(x));
+  } else if (!validId(id)) err('National ID ' + id + ' is not correct (check digit). Please check the 9 digits.');
+  const ex = S.bens.get(id);
+  if (ex && ex.Status !== 'Moved') err('ID ' + id + ' is already registered (' + ex.FullName + ').');
+  const t = today(), now = nowIso();
+  const rec = { NationalID: id, RegDate: t, CreatedAt: now, UpdatedAt: now };
+  EDITABLE_BEN.forEach(f => { if (!blank(d[f])) rec[f] = String(d[f]).trim(); });
+  validateBen(S, rec);
+  const age = ageAt(rec, t);
+  rec.AgeAtReg = age; rec.AgeGroupAtReg = ageGroup(S, age);
+  rec.RecordStatus = missingFields(rec).length ? 'Incomplete' : 'Complete';
+  const writes = [[COLL.bens, id, rec]];
+  let visitId = '';
+  if (d.arrivedNow) {
+    const tmp = Object.assign({}, S, { bens: new Map(S.bens).set(id, rec) });
+    const v = addVisit(tmp, { NationalID: id, Branch: rec.Branch });
+    writes.push(...v.writes); visitId = v.result;
+  }
+  return { writes, result: { NationalID: id, visitId, temp: isTempId(id) } };
+}
+
+/** Edit a person. When gender or date of birth changes, their rows get gender/age again, each from its own date. */
+export function updateBen(S, id, changes) {
+  const b = requireBen(S, id);
+  const ch = {};
+  Object.keys(changes || {}).forEach(k => { if (EDITABLE_BEN.includes(k)) ch[k] = typeof changes[k] === 'string' ? changes[k].trim() : changes[k]; });
+  if (ch.FullName === '' || ch.Phone === '') err('Name and phone cannot be empty.');
+  const merged = Object.assign({}, b, ch);
+  if ('DateOfBirth' in ch && blank(ch.DateOfBirth) && !('BirthYear' in ch)) merged.BirthYear = b.DateOfBirth ? '' : b.BirthYear;
+  validateBen(S, merged);
+  const demoChanged = ['Gender', 'DateOfBirth', 'BirthYear'].some(k => String(merged[k] || '') !== String(b[k] || ''));
+  if (demoChanged) { const age = ageAt(merged, b.RegDate); merged.AgeAtReg = age; merged.AgeGroupAtReg = ageGroup(S, age); }
+  merged.RecordStatus = missingFields(merged).length ? 'Incomplete' : 'Complete';
+  merged.UpdatedAt = nowIso();
+  const writes = [[COLL.bens, b.NationalID, merged]];
+  if (demoChanged) {
+    [['visits', 'VisitDate'], ['work', 'WorkDate']].forEach(([k, dcol]) => rows(S, k).filter(r => r.NationalID === b.NationalID).forEach(r => {
+      const dm = demo(S, merged, r[dcol]);
+      if (dm.Gender !== r.Gender || String(dm.AgeAtEvent) !== String(r.AgeAtEvent) || dm.AgeGroup !== r.AgeGroup)
+        writes.push([COLL[k], r[EVENTS[k].id], Object.assign({}, r, dm)]);
+    }));
+  }
+  return { writes, result: merged.RecordStatus };
+}
+
+/* ── Visits & assessments ── */
+export function addVisit(S, v) {
+  const b = requireBen(S, v.NationalID);
+  const date = ymd(v.VisitDate || today());
+  if (date > today()) err('A visit cannot be in the future.');
+  const same = rows(S, 'visits').find(r => isLive(r) && r.NationalID === b.NationalID && r.VisitDate === date);
+  if (same) { // one visit per person per day
+    const writes = [];
+    let cur = same;
+    if (v.LinkedApptID && !same.LinkedApptID) { cur = Object.assign({}, same, { LinkedApptID: v.LinkedApptID }); writes.push([COLL.visits, same.VisitID, cur]); }
+    if (hasWork(v)) { const c = completeVisit(withRow(S, 'visits', cur), same.VisitID, v); writes.push(...c.writes); }
+    return { writes, result: same.VisitID };
+  }
+  const branch = v.Branch || b.Branch;
+  checkList(S, 'Branch', branch); checkList(S, 'Phase', v.Phase, 'Prosthesis type');
+  const visitId = newId('V', date, x => S.visits.has(x));
+  const row = Object.assign({
+    VisitID: visitId, NationalID: b.NationalID, VisitDate: date, Branch: branch,
+    Center: v.Center || setting(S, 'DefaultCenter'), Phase: v.Phase || '', Donor: v.Donor || setting(S, 'DefaultDonor'),
+    SessionTypes: '', StaffInvolved: '', StaffNames: '', MHPSSFormat: '', Department: '',
+    LinkedApptID: v.LinkedApptID || '', Notes: v.Notes || '', Status: 'OK', CreatedAt: nowIso()
+  }, demo(S, b, date));
+  const writes = [[COLL.visits, visitId, row]];
+  if (hasWork(v)) writes.push(...completeVisit(withRow(S, 'visits', row), visitId, v).writes);
+  return { writes, result: visitId };
+}
+function withRow(S, k, row) { const m = new Map(S[k]); m.set(row[EVENTS[k].id], row); return Object.assign({}, S, { [k]: m }); }
+const hasWork = d => asList(d.SessionTypes).length > 0 || !!(d.work && d.work.WorkType);
+
+/** Tick what happened on a visit. Adds the Assessment row (Assessment ticked) and Device work row (repair, new prosthesis…). */
+export function completeVisit(S, visitId, d) {
+  const v = S.visits.get(visitId) || err('Visit not found.');
+  if (!isLive(v)) err('This visit is voided.');
+  const types = uniq(asList(v.SessionTypes).concat(asList(d.SessionTypes)));
+  const work = d.work && d.work.WorkType ? d.work : null;
+  const hadWork = rows(S, 'work').some(w => isLive(w) && w.LinkedVisitID === visitId);
+  if (!types.length && !work && !hadWork) err('Tick what happened (a session type or device work).');
+  checkList(S, 'SessionTypes', types, 'Session type');
+  checkList(S, 'Staff', asList(d.StaffNames), 'Staff');
+  checkList(S, 'Roles', asList(d.StaffInvolved), 'Staff role');
+  const names = uniq(asList(v.StaffNames).concat(asList(d.StaffNames)));
+  const roleOf = staffRole(S);
+  const roles = uniq(asList(v.StaffInvolved).concat(asList(d.StaffInvolved)).concat(names.map(n => roleOf[n]).filter(Boolean)));
+  let fmt = '';
+  if (types.includes('MHPSS session')) { fmt = d.MHPSSFormat || v.MHPSSFormat || 'Individual'; checkList(S, 'MHPSSFormat', fmt, 'MHPSS format'); }
+  checkList(S, 'Donor', d.Donor); checkList(S, 'Phase', d.Phase, 'Prosthesis type');
+  const nv = Object.assign({}, v, {
+    SessionTypes: types.join(', '), StaffInvolved: roles.join(', '), StaffNames: names.join(', '), MHPSSFormat: fmt,
+    Department: department(S, types) || (work || hadWork ? 'P&O' : '')
+  });
+  if (d.Donor) nv.Donor = d.Donor;
+  if (d.Phase) nv.Phase = d.Phase;
+  if (d.Notes) nv.Notes = v.Notes ? v.Notes + ' | ' + d.Notes : d.Notes;
+  const b = requireBen(S, v.NationalID);
+  if (blank(v.AgeGroup) || blank(v.Gender)) Object.assign(nv, demo(S, b, v.VisitDate));
+  const writes = [[COLL.visits, visitId, nv]];
+  let workId = '', assessId = '';
+  if (work) {
+    const w = addDeviceWork(S, Object.assign({}, work, {
+      NationalID: v.NationalID, WorkDate: v.VisitDate, Branch: v.Branch, Donor: nv.Donor,
+      Phase: work.Phase || nv.Phase, LinkedVisitID: visitId
+    }));
+    writes.push(...w.writes); workId = w.result;
+  }
+  if (types.includes('Assessment')) {
+    const has = rows(S, 'assess').find(a => isLive(a) && a.VisitID === visitId);
+    if (has) assessId = has.AssessID;
+    else {
+      const a = d.assessment || {};
+      if (!a.Action) err('Assessment ticked: choose the Action (the decision after the assessment).');
+      checkList(S, 'AssessAction', a.Action, 'Action'); checkList(S, 'AssessOutcome', a.AssessOutcome, 'Outcome');
+      checkList(S, 'Staff', a.AssessedBy, 'Assessed by'); checkList(S, 'SurgeryType', a.SurgeryType, 'Surgery type');
+      checkList(S, 'AmputationLevel', a.CurrentAmputationLevel, 'Current amputation level');
+      if (a.SurgerySinceLast === 'Yes' && !a.SurgeryType) err('Surgery since last assessment = Yes: choose the surgery type.');
+      assessId = newId('A', v.VisitDate, x => S.assess.has(x));
+      writes.push([COLL.assess, assessId, {
+        AssessID: assessId, VisitID: visitId, NationalID: v.NationalID, AssessDate: v.VisitDate,
+        Phase: nv.Phase || '', Donor: nv.Donor || '', AssessedBy: a.AssessedBy || '', AssessOutcome: a.AssessOutcome || '',
+        Action: a.Action, SurgerySinceLast: a.SurgerySinceLast || '', SurgeryDate: ymd(a.SurgeryDate || ''),
+        SurgeryType: a.SurgeryType || '', CurrentAmputationLevel: a.CurrentAmputationLevel || '', Notes: a.Notes || '',
+        Status: 'OK', CreatedAt: nowIso()
+      }]);
+    }
+  }
+  return { writes, result: { visitId, assessId, workId, department: nv.Department } };
+}
+
+/* ── Appointments ── */
+export function addAppointment(S, a) {
+  const b = requireBen(S, a.NationalID);
+  const date = ymd(a.ApptDate);
+  if (!isYmd(date)) err('Choose the appointment date.');
+  if (date < today()) err('The appointment date is in the past.');
+  if (!a.Purpose) err('Choose the purpose.');
+  checkList(S, 'ApptPurpose', a.Purpose, 'Purpose'); checkList(S, 'ApptSlot', a.ApptSlot, 'Time'); checkList(S, 'Phase', a.Phase, 'Prosthesis type');
+  const branch = a.Branch || b.Branch; checkList(S, 'Branch', branch);
+  if (rows(S, 'appts').some(r => r.NationalID === b.NationalID && r.ApptDate === date && r.Status === 'Scheduled'))
+    err(b.FullName + ' already has an appointment on ' + date + '.');
+  const id = newId('AP', date, x => S.appts.has(x));
+  return { writes: [[COLL.appts, id, {
+    ApptID: id, NationalID: b.NationalID, ApptDate: date, ApptSlot: a.ApptSlot || '', Branch: branch,
+    Purpose: a.Purpose, Phase: a.Phase || '', Status: 'Scheduled', LinkedVisitID: '', Notes: a.Notes || '', CreatedAt: nowIso()
+  }]], result: id };
+}
+
+/** Arrived: creates (or reuses) today's visit, marks the appointment Attended, links both. */
+export function arrived(S, apptId) {
+  const ap = S.appts.get(apptId) || err('Appointment not found.');
+  if (ap.Status !== 'Scheduled') err('This appointment is already ' + ap.Status + '.');
+  if (ap.ApptDate !== today()) err('Same-day rule: this appointment is for ' + ap.ApptDate + '. Record a session without appointment instead.');
+  const v = addVisit(S, { NationalID: ap.NationalID, Branch: ap.Branch, Phase: ap.Phase, LinkedApptID: apptId });
+  return { writes: v.writes.concat([[COLL.appts, apptId, Object.assign({}, ap, { Status: 'Attended', LinkedVisitID: v.result })]]), result: v.result };
+}
+
+export function cancelAppointment(S, apptId, note) {
+  const ap = S.appts.get(apptId) || err('Appointment not found.');
+  if (ap.Status !== 'Scheduled') err('Only scheduled appointments can be cancelled.');
+  return { writes: [[COLL.appts, apptId, Object.assign({}, ap, { Status: 'Cancelled', Notes: [ap.Notes, note].filter(Boolean).join(' | ') })]], result: true };
+}
+
+/** Scheduled appointments from earlier days → No-show. */
+export function noShowWrites(S) {
+  const t = today();
+  return rows(S, 'appts').filter(r => r.Status === 'Scheduled' && r.ApptDate < t)
+    .map(r => [COLL.appts, r.ApptID, Object.assign({}, r, { Status: 'No-show' })]);
+}
+
+/* ── Device work ── */
+export function addDeviceWork(S, w) {
+  const b = requireBen(S, w.NationalID);
+  if (!w.WorkType) err('Choose the work type.');
+  checkList(S, 'WorkType', w.WorkType, 'Work type'); checkList(S, 'DeviceSource', w.DeviceSource, 'Device source');
+  checkList(S, 'Donor', w.Donor); checkList(S, 'Branch', w.Branch); checkList(S, 'Phase', w.Phase, 'Prosthesis type');
+  if (w.WorkType === 'New prosthesis' && !w.Phase) err('New prosthesis: choose Temporary or Definitive.');
+  const comps = asList(w.Components);
+  checkList(S, 'Components', comps, 'Component');
+  if (w.WorkType === 'Maintenance' && comps.length) err('Maintenance is a small fix with no components. Choose Repair if components were used.');
+  if (w.WorkType === 'Repair' && !comps.length) err('Repair: tick the components used (or choose Maintenance).');
+  const date = ymd(w.WorkDate || today());
+  if (date > today()) err('Device work cannot be in the future.');
+  const id = newId('W', date, x => S.work.has(x));
+  return { writes: [[COLL.work, id, Object.assign({
+    WorkID: id, NationalID: b.NationalID, WorkDate: date, Branch: w.Branch || b.Branch,
+    Center: w.Center || setting(S, 'DefaultCenter'), Phase: w.Phase || '', Donor: w.Donor || setting(S, 'DefaultDonor'),
+    WorkType: w.WorkType, DeviceSource: w.DeviceSource || 'HI', Components: comps.join(', '), Quantity: Number(w.Quantity) || 1,
+    Item: w.Item || '', CertificateArchived: w.CertificateArchived === true, LinkedVisitID: w.LinkedVisitID || '',
+    Notes: w.Notes || '', Status: 'OK', CreatedAt: nowIso()
+  }, demo(S, b, date))]], result: id };
+}
+
+/* ── Referrals, closures, documents ── */
+export function addReferral(S, r) {
+  const b = requireBen(S, r.NationalID);
+  if (!r.Direction || !String(r.Organization || '').trim()) err('Direction and organization are required.');
+  checkList(S, 'RefDirection', r.Direction, 'Direction');
+  const date = ymd(r.RefDate || today());
+  const id = newId('R', date, x => S.refs.has(x));
+  return { writes: [[COLL.refs, id, {
+    RefID: id, NationalID: b.NationalID, RefDate: date, Direction: r.Direction, Organization: String(r.Organization).trim(),
+    FocalPoint: r.FocalPoint || '', Reason: r.Reason || '', Outcome: 'Pending', OutcomeDate: '', InSurveyCTO: '',
+    Notes: r.Notes || '', Status: 'OK', CreatedAt: nowIso()
+  }]], result: id };
+}
+export function setReferralOutcome(S, refId, d) {
+  const r = S.refs.get(refId) || err('Referral not found.');
+  if (!isLive(r)) err('This referral is voided.');
+  if (!d.Outcome || d.Outcome === 'Pending') err('Choose Successful, Failed or Abandoned.');
+  checkList(S, 'RefOutcome', d.Outcome, 'Outcome'); checkList(S, 'YesNo', d.InSurveyCTO);
+  const nr = Object.assign({}, r, { Outcome: d.Outcome, OutcomeDate: ymd(d.OutcomeDate || today()) });
+  if (d.InSurveyCTO) nr.InSurveyCTO = d.InSurveyCTO;
+  if (d.Notes) nr.Notes = r.Notes ? r.Notes + ' | ' + d.Notes : d.Notes;
+  return { writes: [[COLL.refs, refId, nr]], result: true };
+}
+export function pendingReferrals(S) {
+  const t = today();
+  return rows(S, 'refs').filter(r => isLive(r) && r.Outcome === 'Pending')
+    .map(r => Object.assign({}, r, { FullName: (S.bens.get(r.NationalID) || {}).FullName || '', Phone: (S.bens.get(r.NationalID) || {}).Phone || '', DaysWaiting: daysBetween(r.RefDate, t) }))
+    .sort((a, b) => b.DaysWaiting - a.DaysWaiting);
+}
+export function addClosure(S, c) {
+  const b = requireBen(S, c.NationalID);
+  if (!c.Reason) err('Choose the closure reason.');
+  checkList(S, 'ClosureReason', c.Reason, 'Reason');
+  const date = ymd(c.ClosureDate || today());
+  const id = newId('C', date, x => S.closures.has(x));
+  return { writes: [[COLL.closures, id, { ClosureID: id, NationalID: b.NationalID, ClosureDate: date, Reason: c.Reason, Notes: c.Notes || '', Status: 'OK', CreatedAt: nowIso() }]], result: id };
+}
+export function addDocument(S, d) {
+  const b = requireBen(S, d.NationalID);
+  if (!d.DocType) err('Choose the document type.');
+  checkList(S, 'DocType', d.DocType, 'Document type');
+  if (!String(d.FileURL || '').trim()) err('Paste the link to the file (for example the Google Drive link).');
+  const date = ymd(d.DocDate || today());
+  const id = newId('D', date, x => S.docs.has(x));
+  return { writes: [[COLL.docs, id, { DocID: id, NationalID: b.NationalID, DocDate: date, DocType: d.DocType, FileName: d.FileName || '', FileURL: String(d.FileURL).trim(), Notes: d.Notes || '', Status: 'OK', CreatedAt: nowIso() }]], result: id };
+}
+
+/** Void (never delete). Voiding a visit voids its assessment and device work too. */
+export function voidRow(S, k, rowId, reason) {
+  const ev = EVENTS[k] || err('This row cannot be voided.');
+  if (!String(reason || '').trim()) err('Give a reason for voiding.');
+  const r = S[k].get(rowId) || err(rowId + ' not found.');
+  if (!isLive(r)) err('Already voided.');
+  const v = x => Object.assign({}, x, { Status: 'Voided', Notes: [x.Notes, 'Voided: ' + reason].filter(Boolean).join(' | ') });
+  const writes = [[COLL[k], rowId, v(r)]];
+  if (k === 'visits') {
+    rows(S, 'assess').filter(a => a.VisitID === rowId && isLive(a)).forEach(a => writes.push([COLL.assess, a.AssessID, v(a)]));
+    rows(S, 'work').filter(w => w.LinkedVisitID === rowId && isLive(w)).forEach(w => writes.push([COLL.work, w.WorkID, v(w)]));
+    rows(S, 'appts').filter(a => a.LinkedVisitID === rowId && a.Status === 'Attended')
+      .forEach(a => writes.push([COLL.appts, a.ApptID, Object.assign({}, a, { Status: a.ApptDate < today() ? 'No-show' : 'Scheduled', LinkedVisitID: '' })]));
+  }
+  if (k === 'appts') writes[0][2].Status = 'Voided';
+  return { writes, result: true, label: ev.label };
+}
+
+/** Correct National ID (old → new): moves the person and every row to the new ID. The old record is kept as "Moved". */
+export function correctId(S, oldId, newIdRaw) {
+  const b = requireBen(S, oldId);
+  const nid = normId(newIdRaw);
+  if (!validId(nid)) err('New National ID ' + nid + ' is not correct (check digit).');
+  if (nid === b.NationalID) err('The new ID is the same as the old one.');
+  if (findBen(S, nid)) err('ID ' + nid + ' is already registered (' + findBen(S, nid).FullName + ').');
+  const now = nowIso();
+  const writes = [[COLL.bens, nid, Object.assign({}, b, { NationalID: nid, UpdatedAt: now, Notes: [b.Notes, 'ID corrected from ' + b.NationalID].filter(Boolean).join(' | ') })],
+    [COLL.bens, b.NationalID, Object.assign({}, b, { Status: 'Moved', MovedTo: nid, UpdatedAt: now })]];
+  Object.keys(EVENTS).forEach(k => rows(S, k).filter(r => r.NationalID === b.NationalID)
+    .forEach(r => writes.push([COLL[k], r[EVENTS[k].id], Object.assign({}, r, { NationalID: nid })])));
+  return { writes, result: nid };
+}
+
+/* ───────────── Screens ───────────── */
+export function benView(S, id) {
+  const b = requireBen(S, id);
+  const mine = k => rows(S, k).filter(r => r.NationalID === b.NationalID).sort((x, y) => String(y[EVENTS[k].date]).localeCompare(String(x[EVENTS[k].date])) || String(y.CreatedAt).localeCompare(String(x.CreatedAt)));
+  const assessments = mine('assess');
+  assessments.filter(isLive).slice().reverse().forEach((a, i) => { a.AssessNo = i + 1; });
+  const visits = mine('visits'), work = mine('work');
+  const lastPhase = visits.map(r => [r.VisitDate, r]).concat(work.map(r => [r.WorkDate, r])).filter(p => isLive(p[1]) && p[1].Phase)
+    .sort((x, y) => y[0].localeCompare(x[0])).map(p => p[1].Phase)[0] || '';
+  const ageNow = ageAt(b, today());
+  return {
+    ben: Object.assign({}, b, { missing: missingFields(b), AgeNow: ageNow, AgeGroupNow: ageGroup(S, ageNow), lastPhase }),
+    status: statusOne(S, b.NationalID),
+    visits, assessments, deviceWork: work, appointments: mine('appts'), referrals: mine('refs'), closures: mine('closures'), documents: mine('docs')
+  };
+}
+
+export function todayView(S, branch) {
+  const t = today();
+  const br = r => !branch || r.Branch === branch;
+  const nm = id => (S.bens.get(id) || {}).FullName || '(not registered)';
+  const ph = id => (S.bens.get(id) || {}).Phone || '';
+  const expected = rows(S, 'appts').filter(r => r.Status === 'Scheduled' && r.ApptDate === t && br(r))
+    .sort((a, b) => String(a.ApptSlot).localeCompare(String(b.ApptSlot)))
+    .map(r => Object.assign({}, r, { FullName: nm(r.NationalID), Phone: ph(r.NationalID) }));
+  const worked = {};
+  rows(S, 'work').forEach(w => { if (w.LinkedVisitID && isLive(w)) worked[w.LinkedVisitID] = [worked[w.LinkedVisitID], w.WorkType].filter(Boolean).join(', '); });
+  const vt = rows(S, 'visits').filter(r => isLive(r) && r.VisitDate === t && br(r)).sort((a, b) => String(a.CreatedAt).localeCompare(String(b.CreatedAt)));
+  const map = r => Object.assign({}, r, { FullName: nm(r.NationalID), Arrived: hhmm(r.CreatedAt), Booked: r.LinkedApptID ? 'Booked' : 'Walk-in',
+    Did: [r.SessionTypes, worked[r.VisitID]].filter(Boolean).join(', ') });
+  const done = r => asList(r.SessionTypes).length || worked[r.VisitID];
+  const incomplete = rows(S, 'bens').filter(b => b.Status !== 'Moved' && b.RecordStatus !== 'Complete' && br(b))
+    .map(b => ({ NationalID: b.NationalID, FullName: b.FullName, RegDate: b.RegDate, missing: missingFields(b), temp: isTempId(b.NationalID) }))
+    .sort((a, b) => String(b.RegDate).localeCompare(String(a.RegDate))).slice(0, 100);
+  return { today: t, expected, queue: vt.filter(r => !done(r)).map(map), done: vt.filter(done).map(map), incomplete };
+}
+
+/* ───────────── Status (calculated) ───────────── */
+const POST_TYPES = ['Post-prosthetic training', 'Gait training'];
+const FIT_TYPES = ['Casting / Measurement', 'Fitting', 'Adjustment'];
+const ACTION_STATUS = { 'Start casting': 'Casting–Fitting', 'Waiting list': 'Waiting', 'Pre-prosthetic training first': 'In pre-prosthetic training',
+  'Repair': 'Repair', 'Refer out': 'Referred out', 'Out of criteria': 'Out of criteria', 'Other': 'Assessed' };
+const NOT_ACTIVE = ['Closed', 'Out of criteria', 'Referred out'];
+
+function loadEvents(S, onlyId) {
+  const g = {};
+  const add = (k, kind, dcol) => rows(S, k).forEach(r => {
+    if (!isLive(r) || !r[dcol] || (onlyId && r.NationalID !== onlyId)) return;
+    (g[r.NationalID] = g[r.NationalID] || []).push({ kind, date: r[dcol], row: r });
+  });
+  add('visits', 'visit', 'VisitDate'); add('assess', 'assess', 'AssessDate'); add('work', 'work', 'WorkDate'); add('closures', 'closure', 'ClosureDate');
+  return g;
+}
+function stageFromDay(evs) {
+  const types = [];
+  evs.filter(e => e.kind === 'visit').forEach(e => asList(e.row.SessionTypes).forEach(t => types.push(t)));
+  const works = evs.filter(e => e.kind === 'work').map(e => e.row.WorkType);
+  const assess = evs.filter(e => e.kind === 'assess').sort((a, b) => String(b.row.CreatedAt).localeCompare(String(a.row.CreatedAt)))[0];
+  if (types.some(t => POST_TYPES.includes(t))) return 'In post-prosthetic training';
+  if (works.includes('New prosthesis')) return 'Delivered';
+  if (types.some(t => FIT_TYPES.includes(t))) return 'Casting–Fitting';
+  if (types.includes('Pre-prosthetic training')) return 'In pre-prosthetic training';
+  if (assess) return ACTION_STATUS[assess.row.Action] || 'Assessed';
+  if (works.some(w => w === 'Repair' || w === 'Maintenance')) return 'Repair';
+  if (works.length) return 'Device work';
+  return '';
+}
+function statusFor(ben, evs, t, flagDays) {
+  evs = (evs || []).slice().sort((a, b) => a.date.localeCompare(b.date));
+  const closures = evs.filter(e => e.kind === 'closure'), others = evs.filter(e => e.kind !== 'closure');
+  const lastOther = others.length ? others[others.length - 1].date : '';
+  const lastClosure = closures.length ? closures[closures.length - 1].date : '';
+  let stage = '';
+  if (lastClosure && lastClosure >= lastOther) stage = 'Closed';
+  else {
+    const days = uniq(others.map(e => e.date)).sort().reverse();
+    for (let i = 0; i < days.length && !stage; i++) stage = stageFromDay(others.filter(e => e.date === days[i]));
+    if (!stage) stage = others.length ? 'Seen' : 'Registered';
+  }
+  const attend = others.filter(e => e.kind === 'visit' || e.kind === 'work').map(e => e.date);
+  const lastVisit = attend.length ? attend[attend.length - 1] : '';
+  const since = lastVisit ? daysBetween(lastVisit, t) : (ben.RegDate ? daysBetween(ben.RegDate, t) : '');
+  const active = !NOT_ACTIVE.includes(stage);
+  const assess = evs.filter(e => e.kind === 'assess');
+  const lastA = assess.length ? assess[assess.length - 1].row : null;
+  return {
+    NationalID: ben.NationalID, FullName: ben.FullName, Branch: ben.Branch, CurrentStatus: stage, Active: active ? 'Yes' : 'No',
+    LastEventDate: evs.length ? evs[evs.length - 1].date : '', LastVisitDate: lastVisit, DaysSinceLastVisit: since,
+    Flag: active && since !== '' && since > flagDays ? 'Over ' + flagDays + ' days' : '',
+    LatestAction: lastA ? lastA.Action : '', LatestAmputationLevel: (lastA && lastA.CurrentAmputationLevel) || ben.AmputationLevel || '',
+    AssessmentCount: assess.length
+  };
+}
+export function statusOne(S, id) { const b = requireBen(S, id); return statusFor(b, loadEvents(S, b.NationalID)[b.NationalID], today(), Number(setting(S, 'FlagDays'))); }
+export function statusAll(S) {
+  const g = loadEvents(S), t = today(), flag = Number(setting(S, 'FlagDays'));
+  return rows(S, 'bens').filter(b => b.Status !== 'Moved').map(b => statusFor(b, g[b.NationalID], t, flag));
+}
+export function statusSummary(S) {
+  const list = statusAll(S);
+  const counts = {};
+  list.forEach(r => { counts[r.CurrentStatus] = (counts[r.CurrentStatus] || 0) + 1; });
+  return { rows: list, counts, flagged: list.filter(r => r.Flag).length, active: list.filter(r => r.Active === 'Yes').length, total: list.length };
+}
+
+/* ───────────── Reports ───────────── */
+export function report(S, f) {
+  f = f || {};
+  const from = ymd(f.from), to = ymd(f.to);
+  if (!isYmd(from) || !isYmd(to)) err('Choose From and To dates.');
+  if (from > to) err('From is after To.');
+  const inR = d => d >= from && d <= to;
+  const match = r => (!f.branch || r.Branch === f.branch) && (!f.phase || r.Phase === f.phase) && (!f.donor || r.Donor === f.donor) &&
+    (!f.gender || r.Gender === f.gender) && (!f.ageGroup || r.AgeGroup === f.ageGroup);
+  const ga = r => (r.Gender || 'Gender unknown') + ' · ' + (r.AgeGroup || 'age unknown');
+  const count = (arr, key) => {
+    const o = {};
+    arr.forEach(x => { const k = typeof key === 'function' ? key(x) : x[key]; asList(k || '(blank)').forEach(v => { o[v] = (o[v] || 0) + 1; }); });
+    return Object.keys(o).sort((a, b) => o[b] - o[a]).map(k => [k, o[k]]);
+  };
+  const out = [];
+  const sec = (title, r, note) => out.push({ title, rows: r, note: note || '' });
+
+  const bens = rows(S, 'bens').filter(b => b.Status !== 'Moved');
+  const visitsAll = rows(S, 'visits').filter(isLive), assessAll = rows(S, 'assess').filter(isLive), workAll = rows(S, 'work').filter(isLive);
+  const visits = visitsAll.filter(r => inR(r.VisitDate) && match(r));
+  const work = workAll.filter(r => inR(r.WorkDate) && match(r));
+  const newB = bens.filter(b => inR(b.RegDate) && (!f.branch || b.Branch === f.branch) && (!f.gender || b.Gender === f.gender) && (!f.ageGroup || b.AgeGroupAtReg === f.ageGroup));
+  const served = new Set(visits.concat(work).map(r => r.NationalID));
+  const booked = visits.filter(v => v.LinkedApptID).length;
+  sec('People', [['New beneficiaries registered', newB.length], ['People served (visit or device work)', served.size]]);
+  sec('Visits', [['Visits (one per person per day)', visits.length], ['Booked', booked], ['Walk-in', visits.length - booked],
+    ['Arrived but nothing ticked', visits.filter(v => !asList(v.SessionTypes).length && !workAll.some(w => w.LinkedVisitID === v.VisitID)).length]]);
+  const first = {};
+  visits.map(v => [v.VisitDate, v]).concat(work.map(w => [w.WorkDate, w])).sort((a, b) => a[0].localeCompare(b[0]))
+    .forEach(p => { if (!first[p[1].NationalID]) first[p[1].NationalID] = p[1]; });
+  sec('People served by gender and age', count(Object.values(first), ga), 'Each person once, with the age group on their first service in the period. Child = under ' + setting(S, 'ChildAgeUnder') + ' on that day.');
+  sec('Visits by gender and age', count(visits, ga));
+  sec('Device work by gender and age', count(work, ga));
+  sec('New beneficiaries by gender and age', count(newB, b => (b.Gender || 'Gender unknown') + ' · ' + (b.AgeGroupAtReg || 'age unknown')));
+  sec('Visits by department', count(visits.filter(v => v.Department), 'Department'));
+  sec('Sessions by type', count(visits.filter(v => v.SessionTypes), 'SessionTypes'), 'A visit with two session types counts once in each.');
+  sec('MHPSS sessions by format', count(visits.filter(v => v.MHPSSFormat), 'MHPSSFormat'));
+
+  const nth = {};
+  const sortedA = assessAll.slice().sort((a, b) => a.AssessDate.localeCompare(b.AssessDate) || String(a.CreatedAt).localeCompare(String(b.CreatedAt)));
+  const no = new Map();
+  sortedA.forEach(a => { nth[a.NationalID] = (nth[a.NationalID] || 0) + 1; no.set(a.AssessID, nth[a.NationalID]); });
+  const visitOk = new Map(visitsAll.map(v => [v.VisitID, match(v)]));
+  const assess = assessAll.filter(a => inR(a.AssessDate) && (!f.phase || a.Phase === f.phase) && (!f.donor || a.Donor === f.donor) &&
+    (!f.branch || !visitOk.has(a.VisitID) || visitOk.get(a.VisitID)) && (!(f.gender || f.ageGroup) || visitOk.get(a.VisitID)));
+  sec('Assessments by number', count(assess, a => no.get(a.AssessID) >= 3 ? '#3 or later' : '#' + no.get(a.AssessID)));
+  sec('Assessments by action', count(assess, 'Action'));
+  sec('Surgery since last assessment', [['Yes', assess.filter(a => a.SurgerySinceLast === 'Yes').length]].concat(count(assess.filter(a => a.SurgeryType), 'SurgeryType')));
+
+  const firstNew = {};
+  workAll.filter(w => w.WorkType === 'New prosthesis' && (w.DeviceSource || 'HI') === 'HI')
+    .forEach(w => { if (!firstNew[w.NationalID] || w.WorkDate < firstNew[w.NationalID]) firstNew[w.NationalID] = w.WorkDate; });
+  const fu = visits.filter(v => firstNew[v.NationalID] && v.VisitDate > firstNew[v.NationalID]).length;
+  const waits = [];
+  Object.keys(firstNew).forEach(id => {
+    if (!inR(firstNew[id])) return;
+    const before = assessAll.filter(a => a.NationalID === id && a.AssessDate <= firstNew[id]).map(a => a.AssessDate).sort();
+    if (before.length) waits.push(daysBetween(before[before.length - 1], firstNew[id]));
+  });
+  sec('Follow-up & waiting', [['Follow-up visits (after first HI prosthesis)', fu], ['First prostheses delivered in period (with an assessment before)', waits.length],
+    ['Average waiting days (latest assessment → delivery)', waits.length ? Math.round(waits.reduce((a, b) => a + b, 0) / waits.length) : ''],
+    ['Longest wait (days)', waits.length ? Math.max(...waits) : '']]);
+
+  sec('Device work by type', count(work, 'WorkType'));
+  sec('Device work by prosthesis type', count(work, w => w.Phase || '(not set)'));
+  sec('Device work by source', count(work, w => w.DeviceSource || 'HI'));
+  sec('Components used', count(work.filter(w => w.Components), 'Components'));
+  sec('Certificates', [['Archived', work.filter(w => w.CertificateArchived === true).length], ['Not archived', work.filter(w => w.CertificateArchived !== true).length]]);
+
+  const appts = rows(S, 'appts').filter(a => a.Status !== 'Voided' && inR(a.ApptDate) && (!f.branch || a.Branch === f.branch) && (!f.phase || a.Phase === f.phase));
+  const att = appts.filter(a => a.Status === 'Attended').length, ns = appts.filter(a => a.Status === 'No-show').length;
+  sec('Appointments', [['Attended', att], ['No-show', ns], ['Cancelled', appts.filter(a => a.Status === 'Cancelled').length],
+    ['No-show rate', att + ns ? Math.round(ns / (att + ns) * 100) + '%' : ''], ['Walk-in visits (not in the rate)', visits.length - booked]]);
+
+  const refs = rows(S, 'refs').filter(r => isLive(r) && inR(r.RefDate));
+  sec('Referrals made', count(refs, 'Direction'));
+  sec('Referral outcomes', count(refs, 'Outcome'));
+  sec('Closures by reason', count(rows(S, 'closures').filter(c => isLive(c) && inR(c.ClosureDate)), 'Reason'));
+  const o = {};
+  visits.forEach(v => { const k = v.Donor || '(blank)'; o[k] = o[k] || [0, 0]; o[k][0]++; });
+  work.forEach(w => { const k = w.Donor || '(blank)'; o[k] = o[k] || [0, 0]; o[k][1]++; });
+  sec('By donor', Object.keys(o).map(k => [k, o[k][0] + ' visits · ' + o[k][1] + ' device jobs']));
+  const st = statusSummary(S);
+  sec('Current status (today, all branches)', Object.entries(st.counts).concat([['Active', st.active], ['Flagged: no visit for more than ' + setting(S, 'FlagDays') + ' days', st.flagged]]));
+  return { from, to, filters: f, sections: out };
+}
+
+/* ───────────── Export tables (for Excel / Google Sheets) ───────────── */
+export const EXPORT_COLUMNS = {
+  bens: BEN_FIELDS,
+  visits: ['VisitID', 'NationalID', 'VisitDate', 'Branch', 'Center', 'Phase', 'Donor', 'SessionTypes', 'StaffInvolved', 'StaffNames', 'MHPSSFormat', 'Department', 'Gender', 'AgeAtEvent', 'AgeGroup', 'LinkedApptID', 'Notes', 'Status', 'CreatedAt'],
+  assess: ['AssessID', 'VisitID', 'NationalID', 'AssessDate', 'Phase', 'Donor', 'AssessedBy', 'AssessOutcome', 'Action', 'SurgerySinceLast', 'SurgeryDate', 'SurgeryType', 'CurrentAmputationLevel', 'Notes', 'Status', 'CreatedAt'],
+  appts: ['ApptID', 'NationalID', 'ApptDate', 'ApptSlot', 'Branch', 'Purpose', 'Phase', 'Status', 'LinkedVisitID', 'Notes', 'CreatedAt'],
+  work: ['WorkID', 'NationalID', 'WorkDate', 'Branch', 'Center', 'Phase', 'Donor', 'WorkType', 'DeviceSource', 'Components', 'Quantity', 'Item', 'CertificateArchived', 'Gender', 'AgeAtEvent', 'AgeGroup', 'LinkedVisitID', 'Notes', 'Status', 'CreatedAt'],
+  refs: ['RefID', 'NationalID', 'RefDate', 'Direction', 'Organization', 'FocalPoint', 'Reason', 'Outcome', 'OutcomeDate', 'InSurveyCTO', 'Notes', 'Status', 'CreatedAt'],
+  closures: ['ClosureID', 'NationalID', 'ClosureDate', 'Reason', 'Notes', 'Status', 'CreatedAt'],
+  docs: ['DocID', 'NationalID', 'DocDate', 'DocType', 'FileName', 'FileURL', 'Notes', 'Status', 'CreatedAt']
+};
+export const EXPORT_NAMES = { bens: 'Beneficiaries', visits: 'Visits', assess: 'Assessments', appts: 'Appointments', work: 'Device work', refs: 'Referrals', closures: 'Closures', docs: 'Documents' };

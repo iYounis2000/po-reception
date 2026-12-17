@@ -1,0 +1,23 @@
+rules_version = '2';
+// P&O Reception — who can read and write.
+// Put YOUR Google email (the admin) between the quotes below.
+service cloud.firestore {
+  match /databases/{database}/documents {
+    function admin() {
+      return request.auth != null && request.auth.token.email_verified == true
+        && request.auth.token.email.lower() in ['ADMIN-EMAIL-HERE'];
+    }
+    function staff() {
+      return admin() || (request.auth != null && request.auth.token.email_verified == true
+        && request.auth.token.email.lower() in get(/databases/$(database)/documents/config/access).data.emails);
+    }
+    match /config/access { allow read: if staff(); allow write: if admin(); }
+    match /config/main { allow read, create, update: if staff(); }
+    match /log/{id} { allow create: if staff(); allow read: if admin(); }
+    // the data tables: read, add, change; never delete (wrong rows are voided)
+    match /{table}/{id} {
+      allow read, create, update: if staff() && table in
+        ['beneficiaries', 'visits', 'assessments', 'appointments', 'deviceWork', 'referrals', 'closures', 'documents'];
+    }
+  }
+}

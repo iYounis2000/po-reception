@@ -1,0 +1,13 @@
+import puppeteer from 'puppeteer-core';
+const b = await puppeteer.launch({ executablePath: '/usr/bin/google-chrome', headless: 'new', args: ['--no-sandbox'] });
+const p = await b.newPage(); const errs = []; p.on('pageerror', e => errs.push(e.message));
+await p.setViewport({ width: 1280, height: 800 });
+await p.goto('http://localhost:5077/'); await new Promise(r => setTimeout(r, 1500));
+await p.evaluate(() => [...document.querySelectorAll('button')].find(b => b.textContent.trim() === 'Register new person').click());
+await new Promise(r => setTimeout(r, 300));
+await p.type('#dlgBody [name=NationalID]', '123456782'); await p.type('#dlgBody [name=FullName]', 'Test Person'); await p.type('#dlgBody [name=Phone]', '0599'); await p.type('#dlgBody [name=Address]', 'Gaza');
+await p.click('#dlgOk'); await new Promise(r => setTimeout(r, 500));
+await p.reload(); await new Promise(r => setTimeout(r, 1000));
+console.log('persisted:', (await p.evaluate(() => document.body.innerText)).includes('Test Person'), 'errors:', errs);
+await p.screenshot({ path: '/tmp/shots/30-demo.png' });
+await b.close();

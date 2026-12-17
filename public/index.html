@@ -1,0 +1,54 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="theme-color" content="#0f5c4d">
+<title>P&amp;O Reception</title>
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="icon" href="icon.svg" type="image/svg+xml">
+<link rel="apple-touch-icon" href="icon-192.png">
+<link rel="stylesheet" href="app.css">
+</head>
+<body>
+<header id="topbar" hidden>
+  <div class="brand">P&amp;O Reception <small id="ver"></small></div>
+  <nav id="nav">
+    <a href="#" data-act="nav" data-view="today">Today</a>
+    <a href="#" data-act="nav" data-view="find">Find</a>
+    <a href="#" data-act="nav" data-view="referrals">Referrals</a>
+    <a href="#" data-act="nav" data-view="status">Status</a>
+    <a href="#" data-act="nav" data-view="reports">Reports</a>
+    <a href="#" data-act="nav" data-view="settings">Settings</a>
+  </nav>
+  <select id="branch" title="Branch"></select>
+  <span id="sync" class="sync">…</span>
+  <span id="who" class="muted small"></span>
+</header>
+<div id="update" class="note" hidden>A new version of the app is ready. <button data-act="reload">Update now</button></div>
+
+<main>
+  <div id="setup" class="center" hidden><h1>P&amp;O Reception</h1><p>Setup is not finished: the Firebase settings are missing in <b>config.js</b>.</p><p>Follow the setup steps you received.</p></div>
+  <div id="loading" class="center" hidden><h1>P&amp;O Reception</h1><p class="muted">Opening…</p></div>
+  <div id="login" class="center" hidden><h1>P&amp;O Reception</h1><p>Sign in with the Google account that was added to the app.</p>
+    <button class="primary big" data-act="login">Sign in with Google</button>
+    <p class="muted small">You need internet the first time. After that the app also works offline on this device.</p></div>
+  <div id="denied" class="center" hidden><h1>Not allowed</h1><p><b id="deniedEmail"></b> is not on the list of users.</p>
+    <p>Ask the admin to add this email in <b>Settings → Who can use the app</b>.</p><button data-act="logout">Sign out</button></div>
+  <div id="app" hidden><div id="main"></div></div>
+</main>
+
+<dialog id="dlg">
+  <form method="dialog">
+    <h3 id="dlgTitle"></h3>
+    <div id="dlgSub" class="sub"></div>
+    <div id="dlgBody" class="formgrid"></div>
+    <div id="dlgErr" class="err"></div>
+    <div class="row end"><button id="dlgCancel">Close</button><button id="dlgOk" class="primary">Save</button></div>
+  </form>
+</dialog>
+<div id="toast" class="toast"></div>
+<script src="config.js"></script>
+<script type="module" src="app.js"></script>
+</body>
+</html>

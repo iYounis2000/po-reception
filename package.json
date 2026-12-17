@@ -1,0 +1,24 @@
+{
+  "name": "po-app",
+  "version": "1.0.0",
+  "description": "",
+  "main": "index.js",
+  "scripts": {
+    "test": "node test/logic.test.mjs",
+    "build": "node build.mjs",
+    "demo": "node build-demo.mjs"
+  },
+  "keywords": [],
+  "author": "",
+  "license": "ISC",
+  "dependencies": {
+    "esbuild": "^0.28.2",
+    "firebase": "^12.19.0",
+    "write-excel-file": "^4.1.17"
+  },
+  "devDependencies": {
+    "firebase-tools": "^13.35.1",
+    "puppeteer-core": "^26.2.0"
+  },
+  "type": "module"
+}

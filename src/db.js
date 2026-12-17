@@ -1,0 +1,133 @@
+/**
+ * Firebase layer: sign-in, local copy of the data, saving.
+ * Everything is kept in the browser (IndexedDB) by Firestore, so the app opens and saves with no internet.
+ * Saves made offline are sent automatically when the internet comes back.
+ */
+import { initializeApp } from 'firebase/app';
+import { getAuth, GoogleAuthProvider, signInWithPopup, signInWithCredential, onAuthStateChanged, signOut, connectAuthEmulator } from 'firebase/auth';
+import {
+  initializeFirestore, persistentLocalCache, persistentMultipleTabManager, CACHE_SIZE_UNLIMITED,
+  collection, query, where, onSnapshot, getDocsFromCache, getDocFromCache, doc, writeBatch, serverTimestamp, Timestamp,
+  connectFirestoreEmulator, setDoc, addDoc, waitForPendingWrites
+} from 'firebase/firestore';
+import { COLL, emptyStore, defaultConfig } from './logic.js';
+
+const cfg = window.PO_FIREBASE_CONFIG;
+export const configured = !!(cfg && cfg.apiKey && !/PASTE/.test(cfg.apiKey));
+let app, auth, fs;
+export const store = emptyStore();
+const listeners = new Set();
+export const onChange = fn => listeners.add(fn);
+let changeTimer = null;
+function changed() { clearTimeout(changeTimer); changeTimer = setTimeout(() => listeners.forEach(fn => fn()), 60); }
+
+export const sync = { pending: 0, error: '', loaded: false, fromServer: false };
+const syncListeners = new Set();
+export const onSync = fn => syncListeners.add(fn);
+const syncChanged = () => syncListeners.forEach(fn => fn(sync));
+
+export function init() {
+  if (!configured) return false;
+  app = initializeApp(cfg);
+  auth = getAuth(app);
+  fs = initializeFirestore(app, {
+    localCache: persistentLocalCache({ tabManager: persistentMultipleTabManager(), cacheSizeBytes: CACHE_SIZE_UNLIMITED })
+  });
+  if (window.PO_EMULATOR) {
+    connectAuthEmulator(auth, 'http://127.0.0.1:9099', { disableWarnings: true });
+    connectFirestoreEmulator(fs, '127.0.0.1', 8080);
+    window.__testLogin = email => signInWithCredential(auth, GoogleAuthProvider.credential(JSON.stringify({ sub: email, email, email_verified: true })));
+  }
+  return true;
+}
+
+export const user = () => auth && auth.currentUser;
+export function watchUser(fn) { onAuthStateChanged(auth, fn); }
+export function login() { return signInWithPopup(auth, new GoogleAuthProvider()); }
+export function logout() { return signOut(auth); }
+export const authForTest = () => auth;
+
+/* ── Loading: local copy first (instant, works offline), then only what changed on the server ── */
+const KEY_OF = Object.fromEntries(Object.entries(COLL).map(([k, c]) => [c, k]));
+const unsubs = [];
+
+export async function start(onDenied) {
+  const t0 = performance.now();
+  // 1) everything already on this device
+  await Promise.all(Object.entries(COLL).map(async ([k, c]) => {
+    let snap;
+    try { snap = await getDocsFromCache(collection(fs, c)); } catch (e) { return; }
+    snap.forEach(d => store[k].set(d.id, strip(d.data())));
+    store['_max_' + k] = maxU(snap);
+  }));
+  try { const c = await getDocFromCache(doc(fs, 'config', 'main')); if (c.exists()) applyConfig(c.data()); } catch (e) { /* first time */ }
+  sync.loaded = true; sync.loadMs = Math.round(performance.now() - t0);
+  changed(); syncChanged();
+
+  // 2) live updates: only rows changed since the newest one we have (10 minutes overlap for safety)
+  Object.entries(COLL).forEach(([k, c]) => {
+    const since = Timestamp.fromMillis(Math.max(0, (store['_max_' + k] || 0) - 10 * 60 * 1000));
+    unsubs.push(onSnapshot(query(collection(fs, c), where('_u', '>=', since)), snap => {
+      let n = 0;
+      snap.docChanges().forEach(ch => { if (ch.type !== 'removed') { store[k].set(ch.doc.id, strip(ch.doc.data())); n++; } });
+      if (!snap.metadata.fromCache) { sync.fromServer = true; syncChanged(); }
+      if (n) changed();
+    }, e => handleErr(e, onDenied)));
+  });
+  unsubs.push(onSnapshot(doc(fs, 'config', 'main'), { includeMetadataChanges: true }, d => {
+    if (!d.metadata.fromCache && !sync.fromServer) { sync.fromServer = true; syncChanged(); }
+    if (d.exists() && !d.metadata.hasPendingWrites) { applyConfig(d.data()); changed(); }
+  }, e => handleErr(e, onDenied)));
+  track(waitForPendingWrites(fs)); // saves made offline before the app was closed
+}
+export function stop() { unsubs.splice(0).forEach(u => u()); }
+
+function handleErr(e, onDenied) {
+  if (e && e.code === 'permission-denied') { onDenied && onDenied(); return; }
+  sync.error = (e && e.message) || String(e); syncChanged();
+}
+function maxU(snap) {
+  let m = 0;
+  snap.forEach(d => { if (d.metadata.hasPendingWrites) return; const u = d.get('_u'); if (u && u.toMillis) m = Math.max(m, u.toMillis()); });
+  return m;
+}
+function strip(d) { const o = Object.assign({}, d); delete o._u; delete o._by; return o; }
+function applyConfig(c) {
+  const def = defaultConfig();
+  store.cfg = { lists: Object.assign(def.lists, c.lists || {}), deptMap: c.deptMap || def.deptMap, staff: c.staff || def.staff,
+    settings: Object.assign(def.settings, c.settings || {}), emails: c.emails || [] };
+}
+
+/* ── Saving: memory first (instant), Firestore in the background (sent later if offline) ── */
+export function save(writes, logAction, logDetails) {
+  if (!writes || !writes.length) return;
+  const who = (user() && user().email) || '';
+  writes.forEach(([c, id, data]) => store[KEY_OF[c]].set(id, Object.assign({}, data)));
+  changed();
+  for (let i = 0; i < writes.length; i += 400) {
+    const b = writeBatch(fs);
+    writes.slice(i, i + 400).forEach(([c, id, data]) => b.set(doc(fs, c, id), Object.assign({}, clean(data), { _u: serverTimestamp(), _by: who })));
+    if (logAction && i === 0) b.set(doc(collection(fs, 'log')), { When: new Date().toISOString(), Who: who, Action: logAction, Details: String(logDetails || '').slice(0, 500) });
+    track(b.commit());
+  }
+}
+function clean(o) { const r = {}; Object.keys(o).forEach(k => { if (o[k] !== undefined && k !== 'missing' && k !== 'AssessNo') r[k] = o[k]; }); return r; }
+function track(p) {
+  sync.pending++; syncChanged();
+  p.then(() => { sync.pending--; sync.error = ''; syncChanged(); })
+    .catch(e => { sync.pending--; sync.error = 'Could not save on the server: ' + (e.code || e.message); syncChanged(); });
+}
+
+export function saveConfig(c) {
+  store.cfg = Object.assign({}, store.cfg, c);
+  changed();
+  track(setDoc(doc(fs, 'config', 'main'), Object.assign(JSON.parse(JSON.stringify({ lists: store.cfg.lists, deptMap: store.cfg.deptMap, staff: store.cfg.staff, settings: store.cfg.settings })), { _u: serverTimestamp() }), { merge: true }));
+}
+export function saveAccess(emails) {
+  store.cfg.emails = emails; changed();
+  track(setDoc(doc(fs, 'config', 'access'), { emails, _u: serverTimestamp() }));
+}
+export function watchAccess(fn) {
+  return onSnapshot(doc(fs, 'config', 'access'), d => fn(d.exists() ? (d.data().emails || []) : []), () => fn(null));
+}
+export { addDoc };
