@@ -7,7 +7,7 @@
  *        · calculated fields are never typed.
  */
 
-export const APP_VERSION = '4.0';
+export const APP_VERSION = '4.2';
 export const TZ = 'Asia/Gaza';
 
 /* ───────────── Collections (one per table) ───────────── */
@@ -27,10 +27,11 @@ export const EVENTS = {
 };
 
 export const BEN_FIELDS = ['NationalID', 'FullName', 'Phone', 'Phone2', 'Address', 'Branch', 'RegDate',
-  'Gender', 'DateOfBirth', 'BirthYear', 'AgeAtReg', 'AgeGroupAtReg', 'AmputationLevel', 'Side', 'Cause',
-  'AmputationDate', 'HospitalName', 'ReferralSource', 'GeneralAssessmentInSurveyCTO', 'AssignedPhysio',
+  'Gender', 'DateOfBirth', 'BirthYear', 'AgeAtReg', 'AgeGroupAtReg', 'Limbs', 'LimbSummary', 'ReferralSource', 'GeneralAssessmentInSurveyCTO', 'AssignedPhysio',
   'DocsFolder', 'Notes', 'RecordStatus', 'CreatedAt', 'UpdatedAt'];
-export const COMPLETE_FIELDS = ['Gender', 'DateOfBirth', 'AmputationLevel', 'Side', 'ReferralSource', 'GeneralAssessmentInSurveyCTO'];
+export const COMPLETE_FIELDS = ['Gender', 'DateOfBirth', 'Limbs', 'ReferralSource', 'GeneralAssessmentInSurveyCTO'];
+// one record per limb on the person: { Limb, Condition, Level, Cause, AmputationDate, HospitalName }
+export const LIMB_FIELDS = ['Limb', 'Condition', 'Level', 'Cause', 'AmputationDate', 'HospitalName'];
 
 export const DEFAULT_LISTS = {
   Branch: ['KH', 'ZW'],
@@ -44,9 +45,10 @@ export const DEFAULT_LISTS = {
   AssessOutcome: ['Eligible', 'Not eligible now', 'Needs review'],
   AssessAction: ['Start casting', 'Waiting list', 'Pre-prosthetic training first', 'Repair', 'Refer out', 'Out of criteria', 'Other'],
   SurgeryType: ['Stump revision', 'Re-amputation', 'Other'],
-  AmputationLevel: ['Below knee', 'Above knee', 'Knee disarticulation', 'Hip disarticulation', 'Partial foot',
-    'Below elbow', 'Above elbow', 'Bilateral', 'Other'],
-  Side: ['Right', 'Left', 'Both'],
+  Limb: ['Right leg', 'Left leg', 'Right arm', 'Left arm'],
+  Condition: ['Amputation', 'Born without limb', 'Nerve injury', 'Other'],
+  LegLevel: ['Partial foot', 'Ankle (Syme)', 'Below knee', 'Knee disarticulation', 'Above knee', 'Hip disarticulation', 'Other'],
+  ArmLevel: ['Partial hand', 'Wrist disarticulation', 'Below elbow', 'Elbow disarticulation', 'Above elbow', 'Shoulder disarticulation', 'Other'],
   Gender: ['Male', 'Female'],
   WorkType: ['New prosthesis', 'Orthosis', 'Assistive device', 'Repair', 'Maintenance'],
   DeviceSource: ['HI', 'External'],
@@ -195,7 +197,63 @@ export const ageGroup = (S, age) => age === '' || age === null || age === undefi
 export function demo(S, b, day) { const age = ageAt(b, day); return { Gender: b.Gender || '', AgeAtEvent: age, AgeGroup: ageGroup(S, age) }; }
 
 export function missingFields(b) {
-  return COMPLETE_FIELDS.filter(f => f === 'DateOfBirth' ? (blank(b.DateOfBirth) && blank(b.BirthYear)) : blank(b[f]));
+  return COMPLETE_FIELDS.filter(f => f === 'DateOfBirth' ? (blank(b.DateOfBirth) && blank(b.BirthYear))
+    : f === 'Limbs' ? (!limbsOf(b).length || limbsOf(b).some(l => l.Condition === 'Amputation' && !l.Level)) : blank(b[f]));
+}
+
+/* ───────────── Limbs (one record per limb) ───────────── */
+export const isArm = limb => /arm/i.test(String(limb));
+export const levelList = (S, limb) => (isArm(limb) ? L(S).ArmLevel : L(S).LegLevel) || [];
+/** The person's limbs. Records saved before v4.1 (one Side + one level) are read as limbs. */
+export function limbsOf(b) {
+  if (Array.isArray(b.Limbs)) return b.Limbs;
+  if (!b.Side && !b.AmputationLevel) return [];
+  const lvl = b.AmputationLevel === 'Bilateral' ? '' : (b.AmputationLevel || '');
+  const part = /elbow|hand|wrist|shoulder/i.test(lvl) ? 'arm' : 'leg';
+  const sides = b.Side === 'Both' || b.AmputationLevel === 'Bilateral' ? ['Right', 'Left'] : [b.Side || 'Right'];
+  return sides.map(sd => ({ Limb: sd + ' ' + part, Condition: 'Amputation', Level: lvl, Cause: b.Cause || '', AmputationDate: b.AmputationDate || '', HospitalName: b.HospitalName || '' }));
+}
+export const limbText = limbs => limbs.map(l => l.Limb + ': ' + ([l.Level, l.Condition && l.Condition !== 'Amputation' ? l.Condition : ''].filter(Boolean).join(', ') || 'level not set')).join('; ');
+/** Bilateral = both legs, or both arms. */
+export function limbGroup(limbs) {
+  const legs = limbs.filter(l => !isArm(l.Limb)).length, arms = limbs.filter(l => isArm(l.Limb)).length;
+  if (!limbs.length) return 'Limbs not recorded';
+  if (limbs.length === 1) return 'One limb';
+  if (legs === 2 && !arms) return 'Both legs';
+  if (arms === 2 && !legs) return 'Both arms';
+  return limbs.length + ' limbs (arm and leg)';
+}
+function validateLimbs(S, limbs) {
+  if (!Array.isArray(limbs)) err('Limbs must be a list.');
+  const seen = new Set();
+  return limbs.map(x => {
+    const l = {};
+    LIMB_FIELDS.forEach(f => { l[f] = String(x[f] ?? '').trim(); });
+    if (!l.Limb) err('Choose which limb.');
+    checkList(S, 'Limb', l.Limb, 'Limb');
+    if (seen.has(l.Limb)) err(l.Limb + ' is entered twice.');
+    seen.add(l.Limb);
+    l.Condition = l.Condition || 'Amputation';
+    checkList(S, 'Condition', l.Condition, 'Condition');
+    if (l.Level && !levelList(S, l.Limb).includes(l.Level)) err(l.Limb + ': "' + l.Level + '" is not ' + (isArm(l.Limb) ? 'an arm' : 'a leg') + ' level.');
+    if (l.AmputationDate) {
+      l.AmputationDate = ymd(l.AmputationDate);
+      if (!isYmd(l.AmputationDate)) err(l.Limb + ': date of amputation is not a valid date.');
+      if (l.AmputationDate > today()) err(l.Limb + ': date of amputation is in the future.');
+    }
+    return l;
+  });
+}
+/** Each limb with its level on a day: the latest assessment on or before that day that gave a level, else the level at registration. */
+export function limbsOn(S, b, day) {
+  day = day || today();
+  const as = rows(S, 'assess').filter(a => isLive(a) && a.NationalID === b.NationalID && a.AssessDate <= day && Array.isArray(a.LimbLevels))
+    .sort((x, y) => x.AssessDate.localeCompare(y.AssessDate) || String(x.CreatedAt).localeCompare(String(y.CreatedAt)));
+  return limbsOf(b).map(l => {
+    let now = l.Level, since = '';
+    as.forEach(a => { const e = a.LimbLevels.find(z => z.Limb === l.Limb); if (e && e.Level) { now = e.Level; since = a.AssessDate; } });
+    return Object.assign({}, l, { LevelNow: now, LevelChangedOn: now !== l.Level ? since : '' });
+  });
 }
 
 /* ───────────── Changes ───────────── */
@@ -216,7 +274,8 @@ export function search(S, q) {
 }
 
 function validateBen(S, r) {
-  checkList(S, 'Gender', r.Gender); checkList(S, 'AmputationLevel', r.AmputationLevel); checkList(S, 'Side', r.Side);
+  checkList(S, 'Gender', r.Gender);
+  if (r.Limbs !== undefined) { r.Limbs = validateLimbs(S, r.Limbs); r.LimbSummary = limbText(r.Limbs); }
   checkList(S, 'Branch', r.Branch);
   checkList(S, 'YesNo', r.GeneralAssessmentInSurveyCTO, 'General assessment in SurveyCTO');
   if (r.BirthYear && !/^(19|20)\d{2}$/.test(String(r.BirthYear))) err('Birth year must be 4 digits.');
@@ -229,7 +288,7 @@ function validateBen(S, r) {
   }
 }
 
-const EDITABLE_BEN = BEN_FIELDS.filter(f => !['NationalID', 'RegDate', 'AgeAtReg', 'AgeGroupAtReg', 'RecordStatus', 'CreatedAt', 'UpdatedAt'].includes(f));
+const EDITABLE_BEN = BEN_FIELDS.filter(f => !['NationalID', 'RegDate', 'AgeAtReg', 'AgeGroupAtReg', 'LimbSummary', 'RecordStatus', 'CreatedAt', 'UpdatedAt'].includes(f));
 
 export function register(S, d) {
   ['FullName', 'Phone', 'Address', 'Branch'].forEach(f => { if (!String(d[f] || '').trim()) err({ FullName: 'Name', Phone: 'Phone', Address: 'Address', Branch: 'Branch' }[f] + ' is required.'); });
@@ -242,7 +301,8 @@ export function register(S, d) {
   if (ex && ex.Status !== 'Moved') err('ID ' + id + ' is already registered (' + ex.FullName + ').');
   const t = today(), now = nowIso();
   const rec = { NationalID: id, RegDate: t, CreatedAt: now, UpdatedAt: now };
-  EDITABLE_BEN.forEach(f => { if (!blank(d[f])) rec[f] = String(d[f]).trim(); });
+  EDITABLE_BEN.forEach(f => { if (f !== 'Limbs' && !blank(d[f])) rec[f] = String(d[f]).trim(); });
+  rec.Limbs = Array.isArray(d.Limbs) ? d.Limbs : [];
   validateBen(S, rec);
   const age = ageAt(rec, t);
   rec.AgeAtReg = age; rec.AgeGroupAtReg = ageGroup(S, age);
@@ -264,6 +324,8 @@ export function updateBen(S, id, changes) {
   Object.keys(changes || {}).forEach(k => { if (EDITABLE_BEN.includes(k)) ch[k] = typeof changes[k] === 'string' ? changes[k].trim() : changes[k]; });
   if (ch.FullName === '' || ch.Phone === '') err('Name and phone cannot be empty.');
   const merged = Object.assign({}, b, ch);
+  if (!Array.isArray(merged.Limbs)) merged.Limbs = limbsOf(b); // old one-side records become limb records
+  ['AmputationLevel', 'Side', 'Cause', 'AmputationDate', 'HospitalName'].forEach(k => { delete merged[k]; });
   if ('DateOfBirth' in ch && blank(ch.DateOfBirth) && !('BirthYear' in ch)) merged.BirthYear = b.DateOfBirth ? '' : b.BirthYear;
   validateBen(S, merged);
   const demoChanged = ['Gender', 'DateOfBirth', 'BirthYear'].some(k => String(merged[k] || '') !== String(b[k] || ''));
@@ -337,13 +399,13 @@ export function completeVisit(S, visitId, d) {
   const b = requireBen(S, v.NationalID);
   if (blank(v.AgeGroup) || blank(v.Gender)) Object.assign(nv, demo(S, b, v.VisitDate));
   const writes = [[COLL.visits, visitId, nv]];
-  let workId = '', assessId = '';
+  let workId = '', assessId = '', workIds = [];
   if (work) {
     const w = addDeviceWork(S, Object.assign({}, work, {
       NationalID: v.NationalID, WorkDate: v.VisitDate, Branch: v.Branch, Donor: nv.Donor,
       Phase: work.Phase || nv.Phase, LinkedVisitID: visitId
     }));
-    writes.push(...w.writes); workId = w.result;
+    writes.push(...w.writes); workId = w.result; workIds = w.ids;
   }
   if (types.includes('Assessment')) {
     const has = rows(S, 'assess').find(a => isLive(a) && a.VisitID === visitId);
@@ -353,19 +415,28 @@ export function completeVisit(S, visitId, d) {
       if (!a.Action) err('Assessment ticked: choose the Action (the decision after the assessment).');
       checkList(S, 'AssessAction', a.Action, 'Action'); checkList(S, 'AssessOutcome', a.AssessOutcome, 'Outcome');
       checkList(S, 'Staff', a.AssessedBy, 'Assessed by'); checkList(S, 'SurgeryType', a.SurgeryType, 'Surgery type');
-      checkList(S, 'AmputationLevel', a.CurrentAmputationLevel, 'Current amputation level');
+      const mine = limbsOf(b).map(l => l.Limb);
+      const levels = (Array.isArray(a.LimbLevels) ? a.LimbLevels : []).filter(x => x && x.Level).map(x => {
+        if (!mine.includes(x.Limb)) err(x.Limb + ' is not one of this person\'s limbs. Add it in Edit details first.');
+        if (!levelList(S, x.Limb).includes(x.Level)) err(x.Limb + ': "' + x.Level + '" is not in the level list.');
+        return { Limb: x.Limb, Level: x.Level };
+      });
+      const sLimbs = asList(a.SurgeryLimbs);
+      sLimbs.forEach(x => { if (!mine.includes(x)) err('Surgery: ' + x + ' is not one of this person\'s limbs.'); });
       if (a.SurgerySinceLast === 'Yes' && !a.SurgeryType) err('Surgery since last assessment = Yes: choose the surgery type.');
+      if (a.SurgerySinceLast === 'Yes' && mine.length > 1 && !sLimbs.length) err('Surgery since last assessment = Yes: tick which limb had the surgery.');
       assessId = newId('A', v.VisitDate, x => S.assess.has(x));
       writes.push([COLL.assess, assessId, {
         AssessID: assessId, VisitID: visitId, NationalID: v.NationalID, AssessDate: v.VisitDate,
         Phase: nv.Phase || '', Donor: nv.Donor || '', AssessedBy: a.AssessedBy || '', AssessOutcome: a.AssessOutcome || '',
         Action: a.Action, SurgerySinceLast: a.SurgerySinceLast || '', SurgeryDate: ymd(a.SurgeryDate || ''),
-        SurgeryType: a.SurgeryType || '', CurrentAmputationLevel: a.CurrentAmputationLevel || '', Notes: a.Notes || '',
+        SurgeryType: a.SurgeryType || '', SurgeryLimbs: a.SurgerySinceLast === 'Yes' ? (sLimbs.length ? sLimbs : mine).join(', ') : '',
+        LimbLevels: levels, CurrentAmputationLevel: limbText(levels), Notes: a.Notes || '',
         Status: 'OK', CreatedAt: nowIso()
       }]);
     }
   }
-  return { writes, result: { visitId, assessId, workId, department: nv.Department } };
+  return { writes, result: { visitId, assessId, workId, workIds, department: nv.Department } };
 }
 
 /* ── Appointments ── */
@@ -409,6 +480,7 @@ export function noShowWrites(S) {
 }
 
 /* ── Device work ── */
+export const LIMB_WORK = ['New prosthesis', 'Repair', 'Maintenance']; // must say which limb when the person's limbs are recorded
 export function addDeviceWork(S, w) {
   const b = requireBen(S, w.NationalID);
   if (!w.WorkType) err('Choose the work type.');
@@ -421,14 +493,27 @@ export function addDeviceWork(S, w) {
   if (w.WorkType === 'Repair' && !comps.length) err('Repair: tick the components used (or choose Maintenance).');
   const date = ymd(w.WorkDate || today());
   if (date > today()) err('Device work cannot be in the future.');
-  const id = newId('W', date, x => S.work.has(x));
-  return { writes: [[COLL.work, id, Object.assign({
-    WorkID: id, NationalID: b.NationalID, WorkDate: date, Branch: w.Branch || b.Branch,
-    Center: w.Center || setting(S, 'DefaultCenter'), Phase: w.Phase || '', Donor: w.Donor || setting(S, 'DefaultDonor'),
-    WorkType: w.WorkType, DeviceSource: w.DeviceSource || 'HI', Components: comps.join(', '), Quantity: Number(w.Quantity) || 1,
-    Item: w.Item || '', CertificateArchived: w.CertificateArchived === true, LinkedVisitID: w.LinkedVisitID || '',
-    Notes: w.Notes || '', Status: 'OK', CreatedAt: nowIso()
-  }, demo(S, b, date))]], result: id };
+  // one row per limb: a person with two legs who gets two prostheses = two rows (prostheses and people are counted apart)
+  const limbsNow = limbsOn(S, b, date);
+  const chosen = uniq(asList(w.Limbs).concat(asList(w.Limb)));
+  chosen.forEach(x => { if (!limbsNow.some(l => l.Limb === x)) err(x + ' is not one of this person\'s limbs. Add it in Edit details first.'); });
+  if (!chosen.length && limbsNow.length && LIMB_WORK.includes(w.WorkType)) err(w.WorkType + ': tick which limb' + (limbsNow.length > 1 ? '(s)' : '') + ' it is for.');
+  const per = chosen.length ? chosen : [''];
+  const ids = [];
+  const writes = per.map(limb => {
+    const id = newId('W', date, x => S.work.has(x) || ids.includes(x));
+    ids.push(id);
+    const ln = limbsNow.find(l => l.Limb === limb);
+    return [COLL.work, id, Object.assign({
+      WorkID: id, NationalID: b.NationalID, WorkDate: date, Branch: w.Branch || b.Branch,
+      Center: w.Center || setting(S, 'DefaultCenter'), Phase: w.Phase || '', Donor: w.Donor || setting(S, 'DefaultDonor'),
+      WorkType: w.WorkType, Limb: limb, LimbLevel: ln ? (ln.LevelNow || '') : '',
+      DeviceSource: w.DeviceSource || 'HI', Components: comps.join(', '), Quantity: chosen.length ? 1 : (Number(w.Quantity) || 1),
+      Item: w.Item || '', CertificateArchived: w.CertificateArchived === true, LinkedVisitID: w.LinkedVisitID || '',
+      Notes: w.Notes || '', Status: 'OK', CreatedAt: nowIso()
+    }, demo(S, b, date))];
+  });
+  return { writes, result: ids[0], ids };
 }
 
 /* ── Referrals, closures, documents ── */
@@ -523,6 +608,7 @@ export function benView(S, id) {
   const ageNow = ageAt(b, today());
   return {
     ben: Object.assign({}, b, { missing: missingFields(b), AgeNow: ageNow, AgeGroupNow: ageGroup(S, ageNow), lastPhase }),
+    limbs: limbsOn(S, b, today()),
     status: statusOne(S, b.NationalID),
     visits, assessments, deviceWork: work, appointments: mine('appts'), referrals: mine('refs'), closures: mine('closures'), documents: mine('docs')
   };
@@ -600,14 +686,15 @@ function statusFor(ben, evs, t, flagDays) {
     NationalID: ben.NationalID, FullName: ben.FullName, Branch: ben.Branch, CurrentStatus: stage, Active: active ? 'Yes' : 'No',
     LastEventDate: evs.length ? evs[evs.length - 1].date : '', LastVisitDate: lastVisit, DaysSinceLastVisit: since,
     Flag: active && since !== '' && since > flagDays ? 'Over ' + flagDays + ' days' : '',
-    LatestAction: lastA ? lastA.Action : '', LatestAmputationLevel: (lastA && lastA.CurrentAmputationLevel) || ben.AmputationLevel || '',
+    LatestAction: lastA ? lastA.Action : '',
     AssessmentCount: assess.length
   };
 }
-export function statusOne(S, id) { const b = requireBen(S, id); return statusFor(b, loadEvents(S, b.NationalID)[b.NationalID], today(), Number(setting(S, 'FlagDays'))); }
+const withLimbs = (S, b, r) => Object.assign(r, { Limbs: limbText(limbsOn(S, b, today()).map(l => Object.assign({}, l, { Level: l.LevelNow }))) });
+export function statusOne(S, id) { const b = requireBen(S, id); return withLimbs(S, b, statusFor(b, loadEvents(S, b.NationalID)[b.NationalID], today(), Number(setting(S, 'FlagDays')))); }
 export function statusAll(S) {
   const g = loadEvents(S), t = today(), flag = Number(setting(S, 'FlagDays'));
-  return rows(S, 'bens').filter(b => b.Status !== 'Moved').map(b => statusFor(b, g[b.NationalID], t, flag));
+  return rows(S, 'bens').filter(b => b.Status !== 'Moved').map(b => withLimbs(S, b, statusFor(b, g[b.NationalID], t, flag)));
 }
 export function statusSummary(S) {
   const list = statusAll(S);
@@ -651,6 +738,8 @@ export function report(S, f) {
   sec('Visits by gender and age', count(visits, ga));
   sec('Device work by gender and age', count(work, ga));
   sec('New beneficiaries by gender and age', count(newB, b => (b.Gender || 'Gender unknown') + ' · ' + (b.AgeGroupAtReg || 'age unknown')));
+  sec('New beneficiaries by limbs', count(newB, b => limbGroup(limbsOf(b))), 'Both legs / both arms = bilateral.');
+  sec('Limbs of new beneficiaries by level', count(newB.flatMap(limbsOf), l => (isArm(l.Limb) ? 'Arm' : 'Leg') + ' · ' + (l.Level || (l.Condition !== 'Amputation' ? l.Condition : 'level not set'))));
   sec('Visits by department', count(visits.filter(v => v.Department), 'Department'));
   sec('Sessions by type', count(visits.filter(v => v.SessionTypes), 'SessionTypes'), 'A visit with two session types counts once in each.');
   sec('MHPSS sessions by format', count(visits.filter(v => v.MHPSSFormat), 'MHPSSFormat'));
@@ -680,7 +769,18 @@ export function report(S, f) {
     ['Average waiting days (latest assessment → delivery)', waits.length ? Math.round(waits.reduce((a, b) => a + b, 0) / waits.length) : ''],
     ['Longest wait (days)', waits.length ? Math.max(...waits) : '']]);
 
+  // prostheses and people are different numbers: a person with both legs can get two prostheses
+  const newP = work.filter(w => w.WorkType === 'New prosthesis');
+  const ppl = a => new Set(a.map(w => w.NationalID)).size;
+  const twoP = Object.values(newP.reduce((o, w) => { o[w.NationalID] = (o[w.NationalID] || 0) + 1; return o; }, {})).filter(n => n > 1).length;
+  sec('Prostheses and people', [['New prostheses (one per limb)', newP.length], ['People who received a new prosthesis', ppl(newP)],
+    ['People who received more than one', twoP]].concat((L(S).Phase || []).map(ph => {
+      const a = newP.filter(w => w.Phase === ph); return [ph + ' prostheses', a.length + ' prostheses · ' + ppl(a) + ' people'];
+    })), 'One device row = one prosthesis for one limb.');
+  sec('New prostheses by limb and level', count(newP, w => w.Limb ? (isArm(w.Limb) ? 'Arm' : 'Leg') + ' · ' + (w.LimbLevel || 'level not recorded') : 'Limb not recorded'));
   sec('Device work by type', count(work, 'WorkType'));
+  sec('People served by device work type', Object.entries(work.reduce((o, w) => { (o[w.WorkType] = o[w.WorkType] || new Set()).add(w.NationalID); return o; }, {}))
+    .map(([k, v]) => [k, v.size]).sort((a, b) => b[1] - a[1]), 'Each person once per work type.');
   sec('Device work by prosthesis type', count(work, w => w.Phase || '(not set)'));
   sec('Device work by source', count(work, w => w.DeviceSource || 'HI'));
   sec('Components used', count(work.filter(w => w.Components), 'Components'));
@@ -706,13 +806,22 @@ export function report(S, f) {
 
 /* ───────────── Export tables (for Excel / Google Sheets) ───────────── */
 export const EXPORT_COLUMNS = {
-  bens: BEN_FIELDS,
+  bens: BEN_FIELDS.filter(f => f !== 'Limbs'),
+  limbs: ['NationalID', 'FullName'].concat(LIMB_FIELDS, ['LevelNow', 'LevelChangedOn']),
   visits: ['VisitID', 'NationalID', 'VisitDate', 'Branch', 'Center', 'Phase', 'Donor', 'SessionTypes', 'StaffInvolved', 'StaffNames', 'MHPSSFormat', 'Department', 'Gender', 'AgeAtEvent', 'AgeGroup', 'LinkedApptID', 'Notes', 'Status', 'CreatedAt'],
-  assess: ['AssessID', 'VisitID', 'NationalID', 'AssessDate', 'Phase', 'Donor', 'AssessedBy', 'AssessOutcome', 'Action', 'SurgerySinceLast', 'SurgeryDate', 'SurgeryType', 'CurrentAmputationLevel', 'Notes', 'Status', 'CreatedAt'],
+  assess: ['AssessID', 'VisitID', 'NationalID', 'AssessDate', 'Phase', 'Donor', 'AssessedBy', 'AssessOutcome', 'Action', 'SurgerySinceLast', 'SurgeryDate', 'SurgeryType', 'SurgeryLimbs', 'CurrentAmputationLevel', 'Notes', 'Status', 'CreatedAt'],
   appts: ['ApptID', 'NationalID', 'ApptDate', 'ApptSlot', 'Branch', 'Purpose', 'Phase', 'Status', 'LinkedVisitID', 'Notes', 'CreatedAt'],
-  work: ['WorkID', 'NationalID', 'WorkDate', 'Branch', 'Center', 'Phase', 'Donor', 'WorkType', 'DeviceSource', 'Components', 'Quantity', 'Item', 'CertificateArchived', 'Gender', 'AgeAtEvent', 'AgeGroup', 'LinkedVisitID', 'Notes', 'Status', 'CreatedAt'],
+  work: ['WorkID', 'NationalID', 'WorkDate', 'Branch', 'Center', 'Phase', 'Donor', 'WorkType', 'Limb', 'LimbLevel', 'DeviceSource', 'Components', 'Quantity', 'Item', 'CertificateArchived', 'Gender', 'AgeAtEvent', 'AgeGroup', 'LinkedVisitID', 'Notes', 'Status', 'CreatedAt'],
   refs: ['RefID', 'NationalID', 'RefDate', 'Direction', 'Organization', 'FocalPoint', 'Reason', 'Outcome', 'OutcomeDate', 'InSurveyCTO', 'Notes', 'Status', 'CreatedAt'],
   closures: ['ClosureID', 'NationalID', 'ClosureDate', 'Reason', 'Notes', 'Status', 'CreatedAt'],
   docs: ['DocID', 'NationalID', 'DocDate', 'DocType', 'FileName', 'FileURL', 'Notes', 'Status', 'CreatedAt']
 };
-export const EXPORT_NAMES = { bens: 'Beneficiaries', visits: 'Visits', assess: 'Assessments', appts: 'Appointments', work: 'Device work', refs: 'Referrals', closures: 'Closures', docs: 'Documents' };
+export const EXPORT_NAMES = { bens: 'Beneficiaries', limbs: 'Limbs', visits: 'Visits', assess: 'Assessments', appts: 'Appointments', work: 'Device work', refs: 'Referrals', closures: 'Closures', docs: 'Documents' };
+
+/** Rows for one export sheet. Limbs: one row per limb, with the level now. */
+export function exportRows(S, k) {
+  const bens = rows(S, 'bens').filter(b => b.Status !== 'Moved');
+  if (k === 'limbs') return bens.flatMap(b => limbsOn(S, b, today()).map(l => Object.assign({ NationalID: b.NationalID, FullName: b.FullName }, l)));
+  if (k === 'bens') return rows(S, 'bens').map(b => Object.assign({}, b, { LimbSummary: limbText(limbsOf(b)) }));
+  return rows(S, k);
+}

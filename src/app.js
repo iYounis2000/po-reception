@@ -5,8 +5,8 @@ const $ = s => document.querySelector(s);
 const esc = v => String(v ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 const S = DB.store;
 const lists = () => S.cfg.lists;
-const st = { view: 'today', benId: null, q: '', branch: localStorage.getItem('po.branch') || '', sessionMode: false,
-  statusFilter: '', flaggedOnly: false, rep: null, repF: null };
+const st = { view: 'today', benId: null, q: '', branch: localStorage.getItem('po.branch') || '',
+  statusFilter: '', flaggedOnly: false, rep: null, repF: null, hist: 'All' };
 
 /* ───────────── Start ───────────── */
 function boot() {
@@ -15,7 +15,6 @@ function boot() {
   screen('loading');
   DB.watchUser(u => {
     if (!u) { DB.stop(); return screen('login'); }
-    $('#who').textContent = u.email;
     DB.start(() => screen('denied'));
     screen('app');
   });
@@ -30,6 +29,7 @@ function boot() {
 function screen(name) {
   ['setup', 'loading', 'login', 'denied', 'app'].forEach(n => { $('#' + n).hidden = n !== name; });
   $('#topbar').hidden = name !== 'app';
+  $('#fab').hidden = name !== 'app';
   if (name === 'denied') {
     $('#deniedEmail').textContent = (DB.user() || {}).email || '';
     // try again by itself: the admin may add this email in a moment
@@ -39,6 +39,7 @@ function screen(name) {
 }
 document.addEventListener('click', e => {
   const a = e.target.closest('[data-act]');
+  document.querySelectorAll('details.menu[open]').forEach(m => { if (!m.contains(e.target) || a) m.open = false; });
   if (!a) return;
   e.preventDefault();
   const fn = ACT[a.dataset.act];
@@ -61,127 +62,183 @@ function drawSync(s) {
 }
 function fillBranch() {
   const sel = $('#branch');
-  sel.innerHTML = '<option value="">All branches</option>' + lists().Branch.map(b => `<option${b === st.branch ? ' selected' : ''}>${esc(b)}</option>`).join('');
+  sel.innerHTML = '<option value="">All</option>' + lists().Branch.map(b => `<option${b === st.branch ? ' selected' : ''}>${esc(b)}</option>`).join('');
 }
 $('#branch').addEventListener('change', e => { st.branch = e.target.value; localStorage.setItem('po.branch', st.branch); render(); });
 
 /* ───────────── Views ───────────── */
 function go(view, extra) { if (view === 'ben' && st.view !== 'ben') st.prev = st.view; Object.assign(st, { view }, extra || {}); render(); window.scrollTo(0, 0); }
+const branchName = () => st.branch || 'All branches';
+/** Things to chase (Follow-up tab). Small data, so it is worked out on each screen draw. */
+function followUp() {
+  const t = P.today();
+  const inBr = id => !st.branch || (S.bens.get(id) || {}).Branch === st.branch;
+  const refs = P.pendingReferrals(S).filter(r => inBr(r.NationalID));
+  const incomplete = P.todayView(S, st.branch).incomplete;
+  const latestAppt = {};
+  P.rows(S, 'appts').forEach(a => { if (a.Status !== 'Cancelled' && (!latestAppt[a.NationalID] || a.ApptDate > latestAppt[a.NationalID].ApptDate)) latestAppt[a.NationalID] = a; });
+  // missed in the last 30 days, and not booked again since
+  const missed = P.rows(S, 'appts').filter(a => a.Status === 'No-show' && P.daysBetween(a.ApptDate, t) <= 30 && latestAppt[a.NationalID] === a && (!st.branch || a.Branch === st.branch))
+    .map(a => Object.assign({}, a, { FullName: benName(a.NationalID), Phone: (S.bens.get(a.NationalID) || {}).Phone || '' }))
+    .sort((a, b) => String(b.ApptDate).localeCompare(String(a.ApptDate)));
+  const sum = P.statusSummary(S);
+  const notSeen = sum.rows.filter(r => r.Flag && (!st.branch || r.Branch === st.branch))
+    .sort((a, b) => (Number(b.DaysSinceLastVisit) || 0) - (Number(a.DaysSinceLastVisit) || 0));
+  const coming = P.rows(S, 'appts').filter(a => a.Status === 'Scheduled' && a.ApptDate > t && a.ApptDate <= P.addDays(t, 7) && (!st.branch || a.Branch === st.branch))
+    .sort((a, b) => (a.ApptDate + a.ApptSlot).localeCompare(b.ApptDate + b.ApptSlot))
+    .map(a => Object.assign({}, a, { FullName: benName(a.NationalID) }));
+  return { refs, incomplete, missed, notSeen, coming, sum, total: refs.length + incomplete.length + missed.length + notSeen.length };
+}
 function render() {
   if (!DB.sync.loaded) return;
-  document.querySelectorAll('#nav [data-view]').forEach(b => b.classList.toggle('on', b.dataset.view === st.view || (st.view === 'ben' && b.dataset.view === 'find')));
+  document.querySelectorAll('#nav [data-view]').forEach(b => b.classList.toggle('on', b.dataset.view === st.view || (st.view === 'ben' && b.dataset.view === 'people')));
+  $('.gear').classList.toggle('on', st.view === 'settings');
   // No-show: days passed without arrival (once per day per device)
   const t = P.today();
   if (localStorage.getItem('po.noshow') !== t) { localStorage.setItem('po.noshow', t); const w = P.noShowWrites(S); if (w.length) DB.save(w, 'No-show', w.length + ' appointment(s)'); }
+  st.fu = followUp();
+  const fc = $('#fuCount'); fc.hidden = !st.fu.total; fc.textContent = st.fu.total;
   const v = VIEWS[st.view] || VIEWS.today;
   $('#main').innerHTML = v();
-  if (st.view === 'find') { const q = $('#q'); q.focus(); q.setSelectionRange(q.value.length, q.value.length); }
-  if (st.view === 'reports' && st.rep) { /* kept */ }
+  if (st.view === 'people' && document.activeElement !== $('#gq')) { const q = $('#q'); if (q && !('ontouchstart' in window)) { q.focus(); q.setSelectionRange(q.value.length, q.value.length); } }
 }
 const table = (heads, rowsHtml, empty) => rowsHtml.length
   ? `<div class="tw"><table><thead><tr>${heads.map(h => `<th>${esc(h)}</th>`).join('')}</tr></thead><tbody>${rowsHtml.join('')}</tbody></table></div>`
   : `<p class="muted">${esc(empty || 'Nothing here.')}</p>`;
 const nameLink = (id, name) => `<a href="#" data-act="open" data-id="${esc(id)}" dir="auto">${esc(name || id)}</a>`;
-const LABEL = { Gender: 'Gender', DateOfBirth: 'Date of birth', AmputationLevel: 'Amputation level', Side: 'Side', ReferralSource: 'Referral source', GeneralAssessmentInSurveyCTO: 'SurveyCTO general assessment' };
+const LABEL = { Gender: 'Gender', DateOfBirth: 'Date of birth', Limbs: 'Limbs (which limb and level)', ReferralSource: 'Referral source', GeneralAssessmentInSurveyCTO: 'SurveyCTO general assessment' };
 const miss = a => a.map(x => LABEL[x] || x).join(', ');
 const chip = (t, cls) => t ? `<span class="chip ${cls || ''}">${esc(t)}</span>` : '';
 
 const VIEWS = {
   today() {
     const d = P.todayView(S, st.branch);
-    return `<div class="row between"><h2>Today · ${esc(d.today)}</h2>
-      <div class="row"><button data-act="sessionNoAppt" class="primary">Record session (no appointment)</button>
-      <button data-act="register">Register new person</button></div></div>
-    <section><h3>Expected appointments <span class="n">${d.expected.length}</span></h3>
+    const day = new Date(d.today + 'T12:00:00').toLocaleDateString('en-GB', { weekday: 'long', day: 'numeric', month: 'long' });
+    const n = (k, l) => `<div class="card"><b>${k}</b><span>${l}</span></div>`;
+    return `<div class="row between head"><div><h2>Today · ${esc(branchName())} · ${esc(day)}</h2>
+      <p class="muted small">Someone came without an appointment? Press <b>+ New visit</b> at the top.</p></div>
+      <div class="cards">${n(d.queue.length, 'Waiting now')}${n(d.expected.length, 'Still expected')}${n(d.done.length, 'Done today')}</div></div>
+    <section><h3>Waiting now <span class="n">${d.queue.length}</span></h3>
+    ${table(['Arrived', 'Name', 'Came for', ''], d.queue.map(r => `<tr><td>${esc(r.Arrived)}</td><td>${nameLink(r.NationalID, r.FullName)}</td><td>${r.Booked === 'Booked' ? chip('Appointment' + (S.appts.get(r.LinkedApptID) ? ' · ' + S.appts.get(r.LinkedApptID).Purpose : ''), 'blue') : chip('Walk-in')}</td>
+      <td class="acts"><button class="primary" data-act="tick" data-id="${r.VisitID}">Record</button> <button class="link" data-act="void" data-k="visits" data-id="${r.VisitID}" title="Remove this arrival (added by mistake)">remove</button></td></tr>`), 'Nobody waiting.')}</section>
+    <section><h3>Expected today <span class="n">${d.expected.length}</span> <span class="muted small">Check in moves them to Waiting now</span></h3>
     ${table(['Time', 'Name', 'Phone', 'Purpose', ''], d.expected.map(r => `<tr><td>${esc(r.ApptSlot)}</td><td>${nameLink(r.NationalID, r.FullName)}</td><td>${esc(r.Phone)}</td><td>${esc(r.Purpose)}</td>
-      <td class="acts"><button class="primary" data-act="arrived" data-id="${r.ApptID}">Arrived</button> <button data-act="cancelAppt" data-id="${r.ApptID}">Cancel</button></td></tr>`), 'No more appointments today.')}</section>
-    <section><h3>Waiting queue <span class="n">${d.queue.length}</span></h3>
-    ${table(['Arrived', 'Name', 'Type', ''], d.queue.map(r => `<tr><td>${esc(r.Arrived)}</td><td>${nameLink(r.NationalID, r.FullName)}</td><td>${chip(r.Booked, r.Booked === 'Booked' ? 'blue' : '')}</td>
-      <td class="acts"><button class="primary" data-act="tick" data-id="${r.VisitID}">Tick what happened</button> <button class="link" data-act="void" data-k="visits" data-id="${r.VisitID}">void</button></td></tr>`), 'Nobody waiting.')}</section>
+      <td class="acts"><button class="primary" data-act="arrived" data-id="${r.ApptID}">Check in</button> <button data-act="cancelAppt" data-id="${r.ApptID}">Cancel</button></td></tr>`), 'No more appointments today.')}</section>
     <section><h3>Done today <span class="n">${d.done.length}</span></h3>
-    ${table(['Arrived', 'Name', 'What happened', 'Dept', ''], d.done.map(r => `<tr><td>${esc(r.Arrived)}</td><td>${nameLink(r.NationalID, r.FullName)}</td><td>${esc(r.Did)}</td><td>${esc(r.Department)}</td>
-      <td class="acts"><button data-act="tick" data-id="${r.VisitID}">Add more</button></td></tr>`), 'Nothing done yet.')}</section>
-    <section><h3>Incomplete records <span class="n">${d.incomplete.length}</span></h3>
-    ${table(['Registered', 'Name', 'Missing'], d.incomplete.map(r => `<tr><td>${esc(r.RegDate)}</td><td>${nameLink(r.NationalID, r.FullName)} ${r.temp ? chip('temporary ID', 'warn') : ''}</td><td class="muted">${esc(miss(r.missing))}</td></tr>`), 'All records complete.')}</section>`;
+    ${table(['Arrived', 'Name', 'What was done', 'Staff', ''], d.done.map(r => `<tr><td>${esc(r.Arrived)}</td><td>${nameLink(r.NationalID, r.FullName)}</td><td>${esc(r.Did)}</td><td>${esc(r.StaffNames)}</td>
+      <td class="acts"><button data-act="tick" data-id="${r.VisitID}">Add more</button></td></tr>`), 'Nothing done yet.')}</section>`;
   },
 
-  find() {
-    const hits = P.search(S, st.q);
-    const stOf = id => { try { return P.statusOne(S, id).CurrentStatus; } catch (e) { return ''; } };
-    return `<h2>${st.sessionMode ? 'Record session: find the person' : 'Find a person'}</h2>
-    <div class="row"><input id="q" class="big" placeholder="National ID, name or phone" value="${esc(st.q)}" autocomplete="off" dir="auto">
-    <button data-act="register">Register new person</button></div>
-    ${st.q.trim().length < 2 ? `<p class="muted">Type at least 2 letters or digits. ${S.bens.size} people registered.</p>` :
-      table(['Name', 'National ID', 'Phone', 'Branch', 'Status', ''], hits.map(b => `<tr><td>${nameLink(b.NationalID, b.FullName)}</td><td>${esc(b.NationalID)}</td><td>${esc(b.Phone)}</td><td>${esc(b.Branch)}</td>
-        <td>${chip(stOf(b.NationalID))} ${b.RecordStatus !== 'Complete' ? chip('incomplete', 'warn') : ''}</td>
-        <td class="acts"><button class="primary" data-act="walkin" data-id="${esc(b.NationalID)}">Arrived now → tick what happened</button></td></tr>`),
-      'Nobody found. Check the spelling, or register a new person.')}`;
+  people() {
+    const s = st.fu.sum;
+    const q = st.q.trim();
+    const hit = q.length >= 2 ? new Set(P.search(S, q).map(b => b.NationalID)) : null;
+    const inBr = r => !st.branch || r.Branch === st.branch;
+    const base = s.rows.filter(inBr);
+    const counts = {}; base.forEach(r => { counts[r.CurrentStatus || 'Registered'] = (counts[r.CurrentStatus || 'Registered'] || 0) + 1; });
+    const list = base.filter(r => (!hit || hit.has(r.NationalID)) && (!st.statusFilter || (r.CurrentStatus || 'Registered') === st.statusFilter) && (!st.flaggedOnly || r.Flag))
+      .sort((a, b) => hit ? 0 : String(b.LastVisitDate || b.RegDate || '').localeCompare(String(a.LastVisitDate || a.RegDate || '')));
+    const card = (k, n, on, act, v) => `<a href="#" class="pill${on ? ' on' : ''}" data-act="${act}" data-v="${esc(v)}"><b>${n}</b> ${esc(k)}</a>`;
+    const inc = id => (S.bens.get(id) || {}).RecordStatus !== 'Complete';
+    return `<div class="row between head"><h2>People · ${esc(branchName())}</h2><button data-act="register">+ New person</button></div>
+    <input id="q" class="big wide" placeholder="Search: name, National ID or phone" value="${esc(st.q)}" autocomplete="off" dir="auto">
+    <div class="pills">${card('All', base.length, !st.statusFilter && !st.flaggedOnly, 'statusFilter', '')}
+      ${Object.entries(counts).sort((a, b) => b[1] - a[1]).map(([k, n]) => card(k, n, st.statusFilter === k, 'statusFilter', k)).join('')}
+      ${card('Not seen for ' + S.cfg.settings.FlagDays + '+ days', base.filter(r => r.Flag).length, st.flaggedOnly, 'flagged', '')}</div>
+    <section><h3>${list.length} ${list.length === 1 ? 'person' : 'people'}${q.length === 1 ? ' <span class="muted small">(type at least 2 letters or digits to search)</span>' : ''}</h3>
+    ${table(['Name', 'National ID', 'Phone', 'Status', 'Last visit', 'Limbs', ''], list.slice(0, 300).map(r => { const b = S.bens.get(r.NationalID) || {}; return `<tr><td>${nameLink(r.NationalID, r.FullName)}</td>
+      <td>${esc(r.NationalID)} ${P.isTempId(r.NationalID) ? chip('temporary ID', 'warn') : ''}</td><td>${esc(b.Phone)}</td>
+      <td>${chip(r.CurrentStatus || 'Registered', r.Active === 'Yes' ? 'green' : '')} ${inc(r.NationalID) ? chip('incomplete', 'warn') : ''}</td>
+      <td>${esc(r.LastVisitDate || '—')} ${r.Flag ? chip(r.DaysSinceLastVisit + ' days', 'warn') : ''}</td><td class="small">${esc(r.Limbs)}</td>
+      <td class="acts"><button class="primary" data-act="walkin" data-id="${esc(r.NationalID)}">Start visit</button></td></tr>`; }),
+      q.length >= 2 ? 'Nobody found. Check the spelling, or press + New person.' : 'Nobody here.')}
+    ${list.length > 300 ? '<p class="muted small">Showing the first 300. Search or pick a status to narrow the list.</p>' : ''}</section>`;
+  },
+
+  followup() {
+    const f = st.fu;
+    const box = (title, n, note, inner) => `<section><h3>${title} <span class="n">${n}</span></h3><p class="muted small">${note}</p>${inner}</section>`;
+    return `<h2>Follow-up · ${esc(branchName())}</h2><p class="muted">Everything that needs a call or a fix. The number on the tab is the total.</p>
+    <div class="two">
+    ${box('Pending referrals', f.refs.length, 'Oldest first. Review with the referral officer.', table(['Days waiting', 'Name', 'Direction', 'Organization', ''], f.refs.map(r => `<tr><td><b>${r.DaysWaiting}</b></td><td>${nameLink(r.NationalID, r.FullName)}</td><td>${esc(r.Direction)}</td><td>${esc(r.Organization)}</td>
+      <td class="acts"><button class="primary" data-act="refOutcome" data-id="${r.RefID}">Set outcome</button></td></tr>`), 'No pending referrals.'))}
+    ${box('Missing information', f.incomplete.length, 'Registered quickly, details still needed.', table(['Registered', 'Name', 'Missing', ''], f.incomplete.map(r => `<tr><td>${esc(r.RegDate)}</td><td>${nameLink(r.NationalID, r.FullName)} ${r.temp ? chip('temporary ID', 'warn') : ''}</td><td class="small">${esc(miss(r.missing))}</td>
+      <td class="acts"><button data-act="editBen" data-id="${esc(r.NationalID)}">Complete</button></td></tr>`), 'All records complete.'))}
+    ${box('Missed appointments', f.missed.length, 'Did not come in the last 30 days and not booked again. Call and book again.', table(['Was due', 'Name', 'Phone', 'Purpose', ''], f.missed.map(a => `<tr><td>${esc(a.ApptDate)}</td><td>${nameLink(a.NationalID, a.FullName)}</td><td>${esc(a.Phone)}</td><td>${esc(a.Purpose)}</td>
+      <td class="acts"><button class="primary" data-act="appt" data-id="${esc(a.NationalID)}">Book again</button></td></tr>`), 'No missed appointments.'))}
+    ${box('Not seen for a long time', f.notSeen.length, 'Active people with no visit for more than ' + esc(S.cfg.settings.FlagDays) + ' days.', table(['Last visit', 'Name', 'Status', 'Phone'], f.notSeen.slice(0, 200).map(r => `<tr><td>${esc(r.LastVisitDate)} <span class="muted small">(${esc(r.DaysSinceLastVisit)} days)</span></td><td>${nameLink(r.NationalID, r.FullName)}</td><td>${chip(r.CurrentStatus)}</td><td>${esc((S.bens.get(r.NationalID) || {}).Phone)}</td></tr>`), 'Nobody.'))}
+    </div>
+    ${box('Coming appointments', f.coming.length, 'Next 7 days.', table(['Date', 'Time', 'Name', 'Purpose', ''], f.coming.map(a => `<tr><td>${esc(a.ApptDate)}</td><td>${esc(a.ApptSlot)}</td><td>${nameLink(a.NationalID, a.FullName)}</td><td>${esc(a.Purpose)}</td>
+      <td class="acts"><button data-act="cancelAppt" data-id="${a.ApptID}">Cancel</button></td></tr>`), 'No appointments in the next 7 days.'))}`;
   },
 
   ben() {
     let d;
     try { d = P.benView(S, st.benId); } catch (e) { return `<p>Person not found.</p>`; }
     const b = d.ben, s = d.status, id = b.NationalID;
-    const vbtn = (k, r) => P.isLive(r) ? `<button class="link" data-act="void" data-k="${k}" data-id="${r[P.EVENTS[k].id]}">void</button>` : chip('voided', 'bad');
-    const tr = (r, cells, k) => `<tr class="${P.isLive(r) && r.Status !== 'Cancelled' ? '' : 'voided'}">${cells.map(c => `<td>${c}</td>`).join('')}<td class="acts">${vbtn(k, r)}</td></tr>`;
+    const live = r => P.isLive(r) && r.Status !== 'Cancelled';
     const info = [['Phone', [b.Phone, b.Phone2].filter(Boolean).join(' / ')], ['Address', b.Address], ['Branch', b.Branch], ['Registered', b.RegDate],
       ['Gender', b.Gender], ['Date of birth', b.DateOfBirth || (b.BirthYear ? b.BirthYear + ' (year only)' : '')], ['Age now', b.AgeNow === '' ? '' : b.AgeNow + ' (' + b.AgeGroupNow + ')'],
-      ['Amputation', [b.AmputationLevel, b.Side].filter(Boolean).join(', ')], ['Cause', b.Cause], ['Amputation date', b.AmputationDate], ['Hospital', b.HospitalName],
-      ['Referral source', b.ReferralSource], ['General assessment in SurveyCTO', b.GeneralAssessmentInSurveyCTO], ['Assigned physio', b.AssignedPhysio], ['Notes', b.Notes]];
-    return `<div class="row between"><div><h2><span dir="auto">${esc(b.FullName)}</span></h2>
-      <div class="muted">ID ${esc(id)} ${P.isTempId(id) ? chip('temporary ID', 'warn') : ''} · ${chip(s.CurrentStatus)} ${s.Active === 'Yes' ? chip('active', 'green') : chip('not active')} ${s.Flag ? chip(s.Flag, 'warn') : ''}
+      ['Referral source', b.ReferralSource], ['SurveyCTO general assessment', b.GeneralAssessmentInSurveyCTO], ['Assigned physio', b.AssignedPhysio], ['Notes', b.Notes]];
+    const next = d.appointments.filter(a => a.Status === 'Scheduled' && a.ApptDate >= P.today()).sort((x, y) => (x.ApptDate + x.ApptSlot).localeCompare(y.ApptDate + y.ApptSlot))[0];
+    // one history list, newest first
+    const H = [];
+    const add = (kind, k, r, date, text, by, extra) => H.push({ kind, k, r, date: date || '', at: r.CreatedAt || '', text, by, extra: extra || '' });
+    d.visits.forEach(r => add('Visits', 'visits', r, r.VisitDate, (r.SessionTypes || '(nothing ticked yet)') + (r.MHPSSFormat ? ' · MHPSS ' + r.MHPSSFormat : ''), [r.StaffNames, r.Phase, r.Donor && 'Donor ' + r.Donor, r.LinkedApptID ? 'Booked' : 'Walk-in'].filter(Boolean).join(' · ')));
+    d.deviceWork.forEach(r => add('Devices', 'work', r, r.WorkDate, [r.Limb && [r.Limb, r.LimbLevel].filter(Boolean).join(' '), r.WorkType, r.Phase].filter(Boolean).join(' · '), [r.DeviceSource, r.Components, r.Donor && 'Donor ' + r.Donor, r.CertificateArchived ? 'certificate archived' : ''].filter(Boolean).join(' · ')));
+    d.assessments.forEach(r => add('Assessments', 'assess', r, r.AssessDate, [r.AssessNo ? '#' + r.AssessNo : '', r.AssessOutcome, r.Action].filter(Boolean).join(' · '), [r.AssessedBy, [r.SurgerySinceLast === 'Yes' ? 'surgery' : '', r.SurgeryType, r.SurgeryLimbs, r.SurgeryDate].filter(Boolean).join(' '), r.CurrentAmputationLevel].filter(Boolean).join(' · ')));
+    d.appointments.forEach(r => add('Appointments', null, r, r.ApptDate, [r.ApptSlot, r.Purpose].filter(Boolean).join(' · '), r.Status, r.Status === 'Scheduled' ? `<button data-act="cancelAppt" data-id="${r.ApptID}">Cancel</button>` : ''));
+    d.referrals.forEach(r => add('Referrals', 'refs', r, r.RefDate, [r.Direction, r.Organization, r.Outcome].filter(Boolean).join(' · '), r.FocalPoint, r.Outcome === 'Pending' && P.isLive(r) ? `<button data-act="refOutcome" data-id="${r.RefID}">Set outcome</button>` : ''));
+    d.documents.forEach(r => add('Documents', 'docs', r, r.DocDate, `<a href="${esc(r.FileURL)}" target="_blank" rel="noopener">${esc(r.FileName || r.DocType || 'Open')}</a>`, r.DocType, '', true));
+    d.closures.forEach(r => add('Closed', 'closures', r, r.ClosureDate, 'Case closed · ' + (r.Reason || ''), r.Notes));
+    H.sort((x, y) => (y.date + y.at).localeCompare(x.date + x.at));
+    const kinds = ['All', 'Visits', 'Devices', 'Assessments', 'Appointments', 'Referrals', 'Documents'];
+    const KC = { Visits: 'green', Devices: 'blue', Assessments: 'warn', Appointments: 'blue', Referrals: '', Documents: '', Closed: 'bad' };
+    const one = { Visits: 'Visit', Devices: 'Device', Assessments: 'Assessment', Appointments: 'Appointment', Referrals: 'Referral', Documents: 'Document', Closed: 'Closed' };
+    const shown = H.filter(h => st.hist === 'All' || h.kind === st.hist);
+    const row = h => `<div class="ev${live(h.r) ? '' : ' voided'}"><div class="evd">${esc(h.date)}</div>
+      <div class="evb"><div>${chip(one[h.kind], KC[h.kind])} <b>${h.kind === 'Documents' ? h.text : esc(h.text)}</b> ${live(h.r) ? '' : chip(h.r.Status === 'Cancelled' ? 'cancelled' : 'voided', 'bad')}</div>${h.by ? `<span class="muted small">${esc(h.by)}</span>` : ''}</div>
+      <div class="eva">${h.extra}${h.k && P.isLive(h.r) ? ` <button class="link" data-act="void" data-k="${h.k}" data-id="${h.r[P.EVENTS[h.k].id]}" title="Entered by mistake? Void it">void</button>` : ''}</div></div>`;
+    return `<div class="row between head"><div><a href="#" data-act="back" class="small">← Back</a><h2><span dir="auto">${esc(b.FullName)}</span></h2>
+      <div class="muted">ID ${esc(id)} ${P.isTempId(id) ? chip('temporary ID', 'warn') : ''} · ${chip(s.CurrentStatus || 'Registered')} ${s.Active === 'Yes' ? chip('active', 'green') : chip('not active')} ${b.AgeGroupNow ? chip(b.AgeGroupNow, 'blue') : ''} ${s.Flag ? chip(s.Flag, 'warn') : ''}
       · last visit ${esc(s.LastVisitDate || '—')}</div></div>
-      <button data-act="back">← Back</button></div>
+      <div class="row acts-top">
+        <button class="primary" data-act="walkin" data-id="${esc(id)}">Start visit</button>
+        <button data-act="appt" data-id="${esc(id)}">Book appointment</button>
+        <details class="menu"><summary>More ▾</summary><div class="menu-list">
+          <button data-act="ref" data-id="${esc(id)}">Add referral</button>
+          <button data-act="doc" data-id="${esc(id)}">Add document (Drive link)</button>
+          <button data-act="work" data-id="${esc(id)}">Device work without a visit</button>
+          <button data-act="editBen" data-id="${esc(id)}">Edit details and limbs</button>
+          <hr>
+          <button class="danger" data-act="fixId" data-id="${esc(id)}">Correct National ID</button>
+          <button class="danger" data-act="close" data-id="${esc(id)}">Close case</button>
+        </div></details>
+      </div></div>
     ${b.missing.length ? `<div class="note warn">Missing: ${esc(miss(b.missing))}. <a href="#" data-act="editBen" data-id="${esc(id)}">Complete now</a></div>` : ''}
-    <div class="row wrap">
-      <button class="primary" data-act="walkin" data-id="${esc(id)}">Arrived now → tick what happened</button>
-      <button data-act="appt" data-id="${esc(id)}">Appointment</button>
-      <button data-act="work" data-id="${esc(id)}">Device work</button>
-      <button data-act="ref" data-id="${esc(id)}">Referral</button>
-      <button data-act="doc" data-id="${esc(id)}">Document</button>
-      <button data-act="close" data-id="${esc(id)}">Close case</button>
-      <button data-act="editBen" data-id="${esc(id)}">Edit details</button>
-      <button data-act="fixId" data-id="${esc(id)}">Correct National ID</button>
-    </div>
-    <section class="grid2">${info.map(([k, v]) => `<div><span class="muted">${esc(k)}</span><br><b dir="auto">${esc(v || '—')}</b></div>`).join('')}</section>
-    <section><h3>Visits</h3>${table(['Date', 'Arrived', 'What happened', 'Staff', 'Type', 'Donor', 'Booked', ''],
-      d.visits.map(r => tr(r, [esc(r.VisitDate), esc(P.hhmm(r.CreatedAt)), esc(r.SessionTypes || '(nothing ticked)') + (r.MHPSSFormat ? ' · MHPSS ' + esc(r.MHPSSFormat) : ''), esc(r.StaffNames), esc(r.Phase), esc(r.Donor), r.LinkedApptID ? 'Booked' : 'Walk-in'], 'visits')))}</section>
-    <section><h3>Assessments</h3>${table(['#', 'Date', 'By', 'Outcome', 'Action', 'Surgery since last', 'Amputation level', ''],
-      d.assessments.map(r => tr(r, [r.AssessNo ? '#' + r.AssessNo : '', esc(r.AssessDate), esc(r.AssessedBy), esc(r.AssessOutcome), esc(r.Action), esc([r.SurgerySinceLast, r.SurgeryType, r.SurgeryDate].filter(Boolean).join(' · ')), esc(r.CurrentAmputationLevel)], 'assess')))}</section>
-    <section><h3>Device work</h3>${table(['Date', 'Work', 'Type', 'Source', 'Components', 'Donor', 'Certificate', ''],
-      d.deviceWork.map(r => tr(r, [esc(r.WorkDate), esc(r.WorkType), esc(r.Phase), esc(r.DeviceSource), esc(r.Components), esc(r.Donor), r.CertificateArchived ? '✓' : ''], 'work')))}</section>
-    <section><h3>Appointments</h3>${table(['Date', 'Time', 'Purpose', 'Status', ''],
-      d.appointments.map(r => `<tr><td>${esc(r.ApptDate)}</td><td>${esc(r.ApptSlot)}</td><td>${esc(r.Purpose)}</td><td>${esc(r.Status)}</td><td class="acts">${r.Status === 'Scheduled' ? `<button data-act="cancelAppt" data-id="${r.ApptID}">Cancel</button>` : ''}</td></tr>`))}</section>
-    <section><h3>Referrals</h3>${table(['Date', 'Direction', 'Organization', 'Focal point', 'Outcome', ''],
-      d.referrals.map(r => tr(r, [esc(r.RefDate), esc(r.Direction), esc(r.Organization), esc(r.FocalPoint), esc(r.Outcome) + (r.Outcome === 'Pending' && P.isLive(r) ? ` <button data-act="refOutcome" data-id="${r.RefID}">Set outcome</button>` : '')], 'refs')))}</section>
-    <section><h3>Documents</h3>${table(['Date', 'Type', 'Name', ''],
-      d.documents.map(r => tr(r, [esc(r.DocDate), esc(r.DocType), `<a href="${esc(r.FileURL)}" target="_blank" rel="noopener">${esc(r.FileName || 'Open')}</a>`], 'docs')))}</section>
-    <section><h3>Closures</h3>${table(['Date', 'Reason', 'Notes', ''], d.closures.map(r => tr(r, [esc(r.ClosureDate), esc(r.Reason), esc(r.Notes)], 'closures')))}</section>`;
-  },
-
-  referrals() {
-    const p = P.pendingReferrals(S).filter(r => !st.branch || (S.bens.get(r.NationalID) || {}).Branch === st.branch);
-    return `<h2>Pending referrals <span class="n">${p.length}</span></h2><p class="muted">Oldest first. Review with the referral officer.</p>
-    ${table(['Days waiting', 'Name', 'Phone', 'Date', 'Direction', 'Organization', 'Focal point', ''], p.map(r => `<tr><td><b>${r.DaysWaiting}</b></td><td>${nameLink(r.NationalID, r.FullName)}</td><td>${esc(r.Phone)}</td><td>${esc(r.RefDate)}</td><td>${esc(r.Direction)}</td><td>${esc(r.Organization)}</td><td>${esc(r.FocalPoint)}</td>
-      <td class="acts"><button class="primary" data-act="refOutcome" data-id="${r.RefID}">Set outcome</button></td></tr>`), 'No pending referrals.')}`;
-  },
-
-  status() {
-    const s = P.statusSummary(S);
-    const list = s.rows.filter(r => (!st.branch || r.Branch === st.branch) && (!st.statusFilter || r.CurrentStatus === st.statusFilter) && (!st.flaggedOnly || r.Flag))
-      .sort((a, b) => (Number(b.DaysSinceLastVisit) || 0) - (Number(a.DaysSinceLastVisit) || 0));
-    return `<h2>Status of all people</h2>
-    <div class="cards">${Object.entries(s.counts).sort((a, b) => b[1] - a[1]).map(([k, n]) => `<a href="#" class="card${st.statusFilter === k ? ' on' : ''}" data-act="statusFilter" data-v="${esc(k)}"><b>${n}</b><span>${esc(k)}</span></a>`).join('')}
-      <a href="#" class="card${st.flaggedOnly ? ' on' : ''}" data-act="flagged"><b>${s.flagged}</b><span>No visit for more than ${esc(S.cfg.settings.FlagDays)} days</span></a>
-      <div class="card"><b>${s.active}</b><span>Active of ${s.total}</span></div></div>
-    ${st.statusFilter || st.flaggedOnly ? `<p><a href="#" data-act="statusFilter" data-v="">Show all</a></p>` : ''}
-    ${table(['Name', 'Branch', 'Status', 'Last visit', 'Days since', 'Latest action', 'Assessments'], list.slice(0, 500).map(r => `<tr><td>${nameLink(r.NationalID, r.FullName)}</td><td>${esc(r.Branch)}</td><td>${esc(r.CurrentStatus)}</td><td>${esc(r.LastVisitDate)}</td><td>${esc(r.DaysSinceLastVisit)} ${r.Flag ? chip('flag', 'warn') : ''}</td><td>${esc(r.LatestAction)}</td><td>${r.AssessmentCount}</td></tr>`))}`;
+    ${next ? `<div class="note blue">Next appointment: <b>${esc(next.ApptDate)}${next.ApptSlot ? ', ' + esc(next.ApptSlot) : ''} · ${esc(next.Purpose)}</b></div>` : ''}
+    <div class="split"><div class="side">
+      <section><h3>Limbs <span class="n">${d.limbs.length}</span> <span class="muted small">${esc(P.limbGroup(d.limbs))}</span></h3>
+      ${d.limbs.length ? d.limbs.map(l => `<div class="limb"><div class="row between"><b>${esc(l.Limb)}</b>${chip(l.Condition)}</div>
+        <div>${l.LevelChangedOn ? `<b>${esc(l.LevelNow)}</b> <span class="muted small">since ${esc(l.LevelChangedOn)} (was ${esc(l.Level)})</span>` : esc(l.LevelNow || l.Level || 'Level not set')}</div>
+        <div class="muted small" dir="auto">${esc([l.Cause, l.AmputationDate, l.HospitalName].filter(Boolean).join(' · '))}</div></div>`).join('')
+        : `<p class="muted">No limbs recorded yet. <a href="#" data-act="editBen" data-id="${esc(id)}">Add them</a></p>`}</section>
+      <section><div class="row between"><h3>Details</h3><a href="#" data-act="editBen" data-id="${esc(id)}" class="small">Edit</a></div>
+      <div class="kv">${info.filter(([, v]) => v).map(([k, v]) => `<div><span class="muted small">${esc(k)}</span><br><b dir="auto">${esc(v)}</b></div>`).join('')}</div></section>
+    </div><div class="maincol">
+      <section><h3>History</h3>
+      <div class="pills">${kinds.map(k => `<a href="#" class="pill${st.hist === k ? ' on' : ''}" data-act="hist" data-v="${k}">${k}</a>`).join('')}</div>
+      ${shown.length ? shown.map(row).join('') : '<p class="muted">Nothing here yet.</p>'}</section>
+    </div></div>`;
   },
 
   reports() {
     const f = st.repF || { from: P.today().slice(0, 8) + '01', to: P.today(), branch: st.branch };
     const opt = (name, list, label) => `<label>${label}<select name="${name}"><option value="">All</option>${list.map(x => `<option${f[name] === x ? ' selected' : ''}>${esc(x)}</option>`).join('')}</select></label>`;
+    const t = P.today(), m0 = t.slice(0, 8) + '01', pm = P.addDays(m0, -1);
+    const rng = (l, a, b) => `<button data-act="repRange" data-from="${a}" data-to="${b}"${f.from === a && f.to === b ? ' class="on"' : ''}>${l}</button>`;
     return `<h2>Reports</h2>
+    <div class="row wrap">${rng('This month', m0, t)}${rng('Last month', pm.slice(0, 8) + '01', pm)}${rng('This year', t.slice(0, 5) + '01-01', t)}</div>
     <form id="repForm" class="row wrap filters">
       <label>From<input type="date" name="from" value="${esc(f.from)}"></label><label>To<input type="date" name="to" value="${esc(f.to)}"></label>
       ${opt('branch', lists().Branch, 'Branch')}${opt('phase', lists().Phase, 'Prosthesis type')}${opt('donor', lists().Donor, 'Donor')}
@@ -196,7 +253,7 @@ const VIEWS = {
 
   settings() {
     const L = lists();
-    const editable = ['Branch', 'Donor', 'Phase', 'Components', 'AmputationLevel', 'Side', 'ReferralSource', 'RefOrganization', 'ApptPurpose', 'ApptSlot', 'WorkType', 'DeviceSource',
+    const editable = ['Branch', 'Donor', 'Phase', 'Components', 'Limb', 'Condition', 'LegLevel', 'ArmLevel', 'ReferralSource', 'RefOrganization', 'ApptPurpose', 'ApptSlot', 'WorkType', 'DeviceSource',
       'AssessAction', 'AssessOutcome', 'SurgeryType', 'ClosureReason', 'DocType', 'MHPSSFormat', 'Roles', 'Center'];
     return `<h2>Settings</h2>
     <section><h3>Backup and export</h3><p>Download all data as one Excel file (one sheet per table). Do this every week and keep the file safe.</p>
@@ -232,15 +289,15 @@ function openForm(title, sub, fields, onSubmit, okLabel) {
   const draw = () => {
     $('#dlgBody').innerHTML = fields.map(f => {
       if (f.show && !f.show(vals)) return '';
-      if (f.t === 'h') return `<h4>${esc(f.l)}</h4>`;
+      if (f.t === 'h') return `<h4>${esc(f.l)}</h4>${f.hint ? `<p class="muted small wide">${esc(f.hint)}</p>` : ''}`;
       if (f.t === 'html') return f.html(vals);
       const opts = typeof f.list === 'function' ? f.list(vals) : (Array.isArray(f.list) ? f.list : (lists()[f.list] || []));
-      const lab = `<span>${esc(f.l)}${f.req ? ' <i>*</i>' : ''}</span>`;
+      const lab = `<span>${esc(typeof f.l === 'function' ? f.l(vals) : f.l)}${f.req ? ' <i>*</i>' : ''}</span>`;
       let inp;
       if (f.t === 'select') inp = `<select name="${f.n}"><option value=""></option>${opts.map(o => `<option${o === vals[f.n] ? ' selected' : ''}>${esc(o)}</option>`).join('')}</select>`;
       else if (f.t === 'radio') inp = `<div class="chips">${opts.map(o => `<label class="ch${o === vals[f.n] ? ' on' : ''}"><input type="radio" name="${f.n}" value="${esc(o)}"${o === vals[f.n] ? ' checked' : ''}>${esc(o)}</label>`).join('')}</div>`;
       else if (f.t === 'chips') inp = `<div class="chips">${opts.map(o => `<label class="ch${vals[f.n].includes(o) ? ' on' : ''}"><input type="checkbox" data-multi="${f.n}" value="${esc(o)}"${vals[f.n].includes(o) ? ' checked' : ''}>${esc(o)}</label>`).join('')}${opts.length ? '' : '<span class="muted">none</span>'}</div>`;
-      else if (f.t === 'check') return `<label class="field check"><input type="checkbox" name="${f.n}"${vals[f.n] ? ' checked' : ''}> ${esc(f.l)}</label>`;
+      else if (f.t === 'check') return `<label class="field check${f.wide ? ' wide' : ''}"><input type="checkbox" name="${f.n}"${vals[f.n] ? ' checked' : ''}> ${f.bold ? '<b>' + esc(f.l) + '</b>' : esc(f.l)}</label>`;
       else if (f.t === 'textarea') inp = `<textarea name="${f.n}" rows="2" dir="auto">${esc(vals[f.n])}</textarea>`;
       else inp = `<input name="${f.n}" type="${f.t || 'text'}" value="${esc(vals[f.n])}" dir="auto"${f.t === 'tel' ? ' inputmode="tel"' : ''}${f.n === 'NationalID' ? ' inputmode="numeric" maxlength="9"' : ''}>`;
       return `<label class="field${f.wide ? ' wide' : ''}">${lab}${inp}${f.hint ? `<small class="muted">${esc(typeof f.hint === 'function' ? f.hint(vals) : f.hint)}</small>` : ''}</label>`;
@@ -257,6 +314,7 @@ function openForm(title, sub, fields, onSubmit, okLabel) {
   $('#dlgSub').innerHTML = sub || '';
   $('#dlgErr').textContent = '';
   $('#dlgOk').textContent = okLabel || 'Save';
+  $('#dlgOk').hidden = false;
   const body = $('#dlgBody');
   const isText = el => el.tagName === 'TEXTAREA' || (el.tagName === 'INPUT' && /^(text|tel|number|search)$/.test(el.type));
   // typing never redraws the form (keeps the cursor); ticks, choices and dates redraw it (to show or hide fields)
@@ -270,14 +328,15 @@ function openForm(title, sub, fields, onSubmit, okLabel) {
     ev.preventDefault();
     try {
       const miss = fields.filter(f => f.req && (!f.show || f.show(vals)) && (Array.isArray(vals[f.n]) ? !vals[f.n].length : !String(vals[f.n]).trim()));
-      if (miss.length) throw new P.UserError('Please fill: ' + miss.map(f => f.l).join(', '));
+      if (miss.length) throw new P.UserError('Please fill: ' + miss.map(f => typeof f.l === 'function' ? f.l(vals) : f.l).join(', '));
       const msg = onSubmit(vals);
       dlg.close();
       if (msg) toast(msg);
     } catch (e) { $('#dlgErr').textContent = e instanceof P.UserError ? e.message : 'Error: ' + e.message; if (!(e instanceof P.UserError)) console.error(e); }
   };
   draw();
-  dlg.showModal();
+  if (!dlg.open) dlg.showModal();
+  dlg.scrollTop = 0;
   const first = body.querySelector('input:not([type=checkbox]):not([type=radio]),select,textarea');
   if (first && !('ontouchstart' in window)) first.focus();
 }
@@ -288,50 +347,118 @@ const benName = id => (S.bens.get(id) || {}).FullName || id;
 const who = id => `<b dir="auto">${esc(benName(id))}</b> · ${esc(id)}`;
 
 const BEN_EXTRA = [
-  { t: 'h', l: 'Ask now if possible' },
+  { t: 'h', l: '2 · Ask now if possible' },
   { n: 'Gender', l: 'Gender', t: 'radio', list: 'Gender' },
   { n: 'DateOfBirth', l: 'Date of birth', t: 'date' },
   { n: 'BirthYear', l: 'Birth year (only if the full date is not known)', t: 'number', show: v => !v.DateOfBirth }
 ];
+/* Limbs: tick each limb, then its condition and level. Cause, date and hospital can be the same for all limbs. */
+function limbFields(init) {
+  const names = lists().Limb;
+  const ticked = v => names.map((_, i) => i).filter(i => v['lb' + i]);
+  const shareShown = (v, i) => v['lb' + i] && (!v.limbSame || ticked(v).length < 2 || ticked(v)[0] === i);
+  const lab = (i, what) => v => (v.limbSame && ticked(v).length > 1 ? what + ' (all limbs)' : names[i] + ' · ' + what.toLowerCase());
+  const has = i => init.find(l => l.Limb === names[i]);
+  const first = init[0] || {};
+  const same = init.length < 2 || init.every(l => l.Cause === first.Cause && l.AmputationDate === first.AmputationDate && l.HospitalName === first.HospitalName);
+  const f = [{ t: 'h', l: '3 · Limbs', hint: 'Tick every limb affected. A person with both legs has two limbs, each with its own level.' }];
+  names.forEach((nm, i) => f.push({ n: 'lb' + i, l: nm, t: 'check', bold: true, v: !!has(i) }));
+  f.push({ n: 'limbSame', l: 'Same cause, date and hospital for all limbs', t: 'check', wide: true, v: same, show: v => ticked(v).length > 1 });
+  names.forEach((nm, i) => {
+    const o = has(i) || {};
+    const show = v => !!v['lb' + i];
+    f.push({ t: 'h', l: nm, show },
+      { n: 'lc' + i, l: 'Condition', t: 'radio', list: 'Condition', v: o.Condition || 'Amputation', show },
+      { n: 'll' + i, l: 'Level', t: 'select', list: () => P.levelList(S, nm), v: o.Level || '', show },
+      { n: 'lx' + i, l: lab(i, 'Cause'), v: o.Cause || '', show: v => shareShown(v, i) },
+      { n: 'ld' + i, l: lab(i, 'Date of amputation'), t: 'date', v: o.AmputationDate || '', show: v => shareShown(v, i) },
+      { n: 'lh' + i, l: lab(i, 'Hospital name'), v: o.HospitalName || '', show: v => shareShown(v, i) });
+  });
+  return f;
+}
+function limbsFromVals(v) {
+  const names = lists().Limb;
+  const t = names.map((_, i) => i).filter(i => v['lb' + i]);
+  const src = i => (v.limbSame && t.length > 1 ? t[0] : i);
+  return t.map(i => ({ Limb: names[i], Condition: v['lc' + i] || 'Amputation', Level: v['ll' + i] || '',
+    Cause: v['lx' + src(i)] || '', AmputationDate: v['ld' + src(i)] || '', HospitalName: v['lh' + src(i)] || '' }));
+}
 const BEN_LATER = [
-  { t: 'h', l: 'Complete later' },
+  { t: 'h', l: '4 · More (can be filled later)' },
   { n: 'Phone2', l: 'Second phone', t: 'tel' },
-  { n: 'AmputationLevel', l: 'Amputation level', t: 'select', list: 'AmputationLevel' },
-  { n: 'Side', l: 'Side', t: 'radio', list: 'Side' },
-  { n: 'Cause', l: 'Cause' },
-  { n: 'AmputationDate', l: 'Date of amputation', t: 'date' },
-  { n: 'HospitalName', l: 'Hospital name' },
   { n: 'ReferralSource', l: 'Referral source', t: 'select', list: v => uniqL(lists().ReferralSource.concat(lists().RefOrganization)) },
   { n: 'GeneralAssessmentInSurveyCTO', l: 'General assessment in SurveyCTO', t: 'radio', list: 'YesNo' },
   { n: 'AssignedPhysio', l: 'Assigned physio (optional)', t: 'select', list: () => (S.cfg.staff || []).filter(s => s.role === 'Physio').map(s => s.name) },
   { n: 'Notes', l: 'Notes', t: 'textarea', wide: true }
 ];
+/** Which limb(s) the device is for. Several limbs = one row each. */
+const limbPick = (bv, show) => ({ n: 'Limbs', l: 'For which limb', t: 'chips', wide: true, list: bv.limbs.map(l => l.Limb + ''), v: bv.limbs.length === 1 ? [bv.limbs[0].Limb] : [],
+  show: v => show(v) && bv.limbs.length > 0, hint: bv.limbs.length > 1 ? 'Tick both for a pair: each limb is saved as its own row (counted as two prostheses).' : '' });
 const uniqL = a => a.filter((x, i) => a.indexOf(x) === i);
+const AFTER_REG = ['Start the visit now', 'Add to Waiting now', 'Just save'];
+
+/* New visit: pick the person first. Not found → register, then the visit continues. */
+function newVisitDialog() {
+  const dlg = $('#dlg');
+  $('#dlgTitle').textContent = 'New visit · who came in?';
+  $('#dlgSub').innerHTML = '<span class="muted">Search by name, National ID or phone.</span>';
+  $('#dlgErr').textContent = '';
+  $('#dlgOk').hidden = true;
+  const body = $('#dlgBody');
+  body.onchange = null;
+  body.innerHTML = `<input id="vq" class="big wide" placeholder="Name, National ID or phone" autocomplete="off" dir="auto"><div id="vres" class="wide"></div>`;
+  const draw = () => {
+    const q = $('#vq').value.trim();
+    const hits = q.length >= 2 ? P.search(S, q).slice(0, 12) : [];
+    const stOf = id => { try { return P.statusOne(S, id).CurrentStatus; } catch (e) { return ''; } };
+    $('#vres').innerHTML = (q.length < 2 ? '<p class="muted">Type at least 2 letters or digits.</p>'
+      : hits.length ? hits.map(b => `<div class="vrow"><div class="grow"><b dir="auto">${esc(b.FullName)}</b><br><span class="muted small">ID ${esc(b.NationalID)} · ${esc(b.Phone)} · ${esc(b.Branch)}</span></div>
+        ${chip(stOf(b.NationalID))}<button class="primary" data-act="walkin" data-id="${esc(b.NationalID)}">Record now</button><button data-act="addWaiting" data-id="${esc(b.NationalID)}">Add to waiting</button></div>`).join('')
+      : '<p class="muted">Nobody found with this name, ID or phone.</p>')
+      + `<div class="notfound"><span><b>Not in the list?</b> Register them first. The visit continues right after.</span><button data-act="registerFromVisit">Register new person</button></div>`;
+  };
+  body.oninput = e => { if (e.target.id === 'vq') draw(); };
+  draw();
+  if (!dlg.open) dlg.showModal();
+  $('#vq').focus();
+}
 
 const ACT = {
-  nav: d => go(d.view, { sessionMode: false }),
-  open: d => go('ben', { benId: d.id }),
-  back: () => go(st.prev || 'find'),
+  nav: d => { $('#gq').value = ''; st.q = ''; go(d.view); },
+  open: d => go('ben', { benId: d.id, hist: 'All' }),
+  back: () => go(st.prev && st.prev !== 'ben' ? st.prev : 'people'),
+  hist: d => { st.hist = d.v; render(); },
+  repRange: d => { const f = Object.assign({}, st.repF || { branch: st.branch }, Object.fromEntries(new FormData($('#repForm')).entries()), { from: d.from, to: d.to }); st.repF = f; st.rep = P.report(S, f); render(); },
+  newVisit: () => newVisitDialog(),
+  addWaiting: d => {
+    const vid = apply(P.addVisit(S, { NationalID: d.id, Branch: st.branch || undefined }), 'Arrived (walk-in)', d.id);
+    const v = S.visits.get(vid) || {};
+    $('#dlg').close(); go('today');
+    toast(P.asList(v.SessionTypes).length || P.rows(S, 'work').some(w => w.LinkedVisitID === vid && P.isLive(w)) ? 'Already seen today: use "Add more" in Done today' : 'Added to Waiting now');
+  },
   logout: () => DB.logout(),
   login: () => DB.login().catch(e => toast('Sign-in failed: ' + e.message, true)),
-  sessionNoAppt: () => go('find', { sessionMode: true, q: '' }),
   statusFilter: d => { st.statusFilter = d.v; st.flaggedOnly = false; render(); },
   flagged: () => { st.flaggedOnly = !st.flaggedOnly; st.statusFilter = ''; render(); },
 
-  register: () => openForm('Register new person', 'Quick fields first. The rest can be completed later.', [
+  register: d => openForm('New person', 'Only part 1 is needed now. The rest can be filled later from the person page; Follow-up lists what is missing.', [
+    { t: 'h', l: '1 · Basic details (needed now)' },
     { n: 'NationalID', l: 'National ID (9 digits)', show: v => !v.noId, hint: v => v.NationalID && v.NationalID.length === 9 ? (P.validId(v.NationalID) ? '✓ ID is correct' : '✗ This ID is not correct. Check the digits.') : '' },
     { n: 'noId', l: 'No ID yet (use a temporary ID)', t: 'check' },
     { n: 'FullName', l: 'Full name', req: true, wide: true },
     { n: 'Phone', l: 'Phone', t: 'tel', req: true },
     { n: 'Address', l: 'Address', req: true },
     { n: 'Branch', l: 'Branch', t: 'radio', list: 'Branch', req: true, v: st.branch || lists().Branch[0] },
-    { n: 'arrivedNow', l: 'The person is here now (add to the waiting queue)', t: 'check', v: true },
-    ...BEN_EXTRA, ...BEN_LATER
+    { n: 'then', l: 'After saving', t: 'radio', wide: true, list: AFTER_REG, v: d && d.fromVisit ? AFTER_REG[0] : AFTER_REG[1] },
+    ...BEN_EXTRA, ...limbFields([]), ...BEN_LATER
   ], v => {
+    v.Limbs = limbsFromVals(v);
+    v.arrivedNow = v.then !== AFTER_REG[2];
     const r = apply(P.register(S, v), 'Register', v.NationalID || 'temporary ID');
-    if (v.arrivedNow && r.visitId) go('today'); else go('ben', { benId: r.NationalID });
-    return 'Registered ' + r.NationalID + (r.temp ? ' (temporary ID)' : '') + (r.visitId ? ' · added to the queue' : '');
-  }, 'Register'),
+    if (v.then === AFTER_REG[0] && r.visitId) setTimeout(() => ACT.tick({ id: r.visitId }), 0);
+    else if (r.visitId) go('today'); else go('ben', { benId: r.NationalID, hist: 'All' });
+    return 'Registered ' + r.NationalID + (r.temp ? ' (temporary ID)' : '') + (r.visitId && v.then === AFTER_REG[1] ? ' · added to Waiting now' : '');
+  }, 'Save'),
 
   editBen: d => {
     const b = S.bens.get(d.id);
@@ -340,14 +467,16 @@ const ACT = {
       { n: 'Phone', l: 'Phone', t: 'tel', req: true, v: b.Phone || '' },
       { n: 'Address', l: 'Address', v: b.Address || '' },
       { n: 'Branch', l: 'Branch', t: 'radio', list: 'Branch', v: b.Branch || '' },
-      ...BEN_EXTRA.map(f => Object.assign({}, f, { v: b[f.n] || '' })), ...BEN_LATER.map(f => Object.assign({}, f, { v: b[f.n] || '' }))
+      ...BEN_EXTRA.map(f => Object.assign({}, f, { v: b[f.n] || '' })), ...limbFields(P.limbsOf(b)), ...BEN_LATER.map(f => Object.assign({}, f, { v: b[f.n] || '' }))
     ].map(f => f.t === 'h' ? Object.assign({}, f, { v: undefined }) : f), v => {
       delete v.undefined;
+      v.Limbs = limbsFromVals(v);
       const r = apply(P.updateBen(S, d.id, v), 'Edit person', d.id);
       return 'Saved · record ' + r.toLowerCase();
     });
   },
 
+  registerFromVisit: () => ACT.register({ fromVisit: true }),
   walkin: d => {
     const visitId = apply(P.addVisit(S, { NationalID: d.id, Branch: st.branch || undefined }), 'Arrived (walk-in)', d.id);
     ACT.tick({ id: visitId });
@@ -364,38 +493,45 @@ const ACT = {
     const prevWork = P.rows(S, 'work').filter(w => w.LinkedVisitID === d.id && P.isLive(w)).map(w => w.WorkType);
     const hasA = P.rows(S, 'assess').some(a => a.VisitID === d.id && P.isLive(a));
     const done = P.asList(visit.SessionTypes);
-    openForm('What happened today', who(visit.NationalID) + ` · arrived ${esc(P.hhmm(visit.CreatedAt))}` + (done.length || prevWork.length ? `<br><span class="muted">Already saved: ${esc(done.concat(prevWork).join(', '))}. Tick only what is new.</span>` : ''), [
-      { n: 'SessionTypes', l: 'Sessions', t: 'chips', list: () => lists().SessionTypes.filter(x => !done.includes(x)), wide: true },
-      { n: 'MHPSSFormat', l: 'MHPSS format', t: 'radio', list: 'MHPSSFormat', v: 'Individual', show: v => v.SessionTypes.includes('MHPSS session') },
-      { n: 'roles', l: 'Staff involved', t: 'chips', list: 'Roles', v: P.asList(visit.StaffInvolved), wide: true },
+    const isA = v => v.SessionTypes.includes('Assessment') && !hasA;
+    openForm('Record what happened', who(visit.NationalID) + ` · arrived ${esc(P.hhmm(visit.CreatedAt))}` + (visit.LinkedApptID && S.appts.get(visit.LinkedApptID) ? ' · appointment: ' + esc(S.appts.get(visit.LinkedApptID).Purpose) : ' · walk-in') + (done.length || prevWork.length ? `<br><span class="muted">Already saved: ${esc(done.concat(prevWork).join(', '))}. Tick only what is new.</span>` : ''), [
+      { t: 'h', l: '1 · Who worked with them' },
+      { n: 'roles', l: 'Roles', t: 'chips', list: 'Roles', v: P.asList(visit.StaffInvolved), wide: true },
       { n: 'StaffNames', l: 'Who', t: 'chips', wide: true, list: v => v.roles.flatMap(staffOf), show: v => v.roles.length > 0, v: P.asList(visit.StaffNames) },
+      { t: 'h', l: '2 · What was done', hint: 'Tick all that apply.' },
+      { n: 'SessionTypes', l: 'Sessions', t: 'chips', list: () => lists().SessionTypes.filter(x => !done.includes(x)), wide: true },
       { n: 'workType', l: 'Device work', t: 'radio', list: () => ['None'].concat(lists().WorkType), v: 'None', wide: true },
+      { t: 'h', l: '3 · Details', hint: 'Only for what you ticked above.', show: v => v.workType !== 'None' || v.SessionTypes.includes('MHPSS session') || isA(v) },
+      { n: 'MHPSSFormat', l: 'MHPSS format', t: 'radio', list: 'MHPSSFormat', v: 'Individual', show: v => v.SessionTypes.includes('MHPSS session') },
+      limbPick(bv, v => v.workType !== 'None'),
+      { n: 'Phase', l: 'Prosthesis type', t: 'radio', list: 'Phase', v: visit.Phase || bv.ben.lastPhase || '', show: v => v.workType !== 'None', hint: v => v.workType === 'New prosthesis' ? 'Required for a new prosthesis' : 'Temporary or Definitive, if it applies' },
       { n: 'Components', l: 'Components used', t: 'chips', list: 'Components', wide: true, show: v => v.workType !== 'None' && v.workType !== 'Maintenance', req: false },
       { n: 'DeviceSource', l: 'Device source', t: 'radio', list: 'DeviceSource', v: 'HI', show: v => v.workType !== 'None' },
       { n: 'Item', l: 'Item / details', show: v => v.workType !== 'None' },
       { n: 'CertificateArchived', l: 'Certificate archived', t: 'check', show: v => v.workType !== 'None' },
-      { n: 'Phase', l: 'Prosthesis type', t: 'radio', list: 'Phase', v: visit.Phase || bv.ben.lastPhase || '', hint: v => v.workType === 'New prosthesis' ? 'Required for a new prosthesis' : 'Temporary or Definitive, if it applies' },
-      { t: 'h', l: 'Assessment', show: v => v.SessionTypes.includes('Assessment') && !hasA },
-      { n: 'AssessedBy', l: 'Assessed by', t: 'radio', list: v => v.StaffNames.length ? v.StaffNames : (S.cfg.staff || []).map(s => s.name), show: v => v.SessionTypes.includes('Assessment') && !hasA },
-      { n: 'AssessOutcome', l: 'Outcome', t: 'select', list: 'AssessOutcome', show: v => v.SessionTypes.includes('Assessment') && !hasA },
-      { n: 'Action', l: 'Action (decision)', t: 'select', list: 'AssessAction', req: true, show: v => v.SessionTypes.includes('Assessment') && !hasA },
-      { n: 'SurgerySinceLast', l: 'Surgery since last assessment?', t: 'radio', list: 'YesNo', show: v => v.SessionTypes.includes('Assessment') && !hasA && bv.assessments.some(P.isLive) },
+      { n: 'AssessedBy', l: 'Assessed by', t: 'radio', list: v => v.StaffNames.length ? v.StaffNames : (S.cfg.staff || []).map(s => s.name), show: isA },
+      { n: 'AssessOutcome', l: 'Assessment outcome', t: 'select', list: 'AssessOutcome', show: isA },
+      { n: 'Action', l: 'Action (decision)', t: 'select', list: 'AssessAction', req: true, show: isA },
+      { n: 'SurgerySinceLast', l: 'Surgery since last assessment?', t: 'radio', list: 'YesNo', show: v => isA(v) && bv.assessments.some(P.isLive) },
       { n: 'SurgeryType', l: 'Surgery type', t: 'select', list: 'SurgeryType', show: v => v.SurgerySinceLast === 'Yes' },
       { n: 'SurgeryDate', l: 'Surgery date', t: 'date', show: v => v.SurgerySinceLast === 'Yes' },
-      { n: 'CurrentAmputationLevel', l: 'Current amputation level', t: 'select', list: 'AmputationLevel', v: bv.ben.AmputationLevel || '', show: v => v.SessionTypes.includes('Assessment') && !hasA },
-      { t: 'h', l: 'More' },
+      { n: 'SurgeryLimbs', l: 'Which limb had the surgery?', t: 'chips', list: bv.limbs.map(l => l.Limb), wide: true, show: v => v.SurgerySinceLast === 'Yes' && bv.limbs.length > 1 },
+      ...bv.limbs.map((l, i) => ({ n: 'al' + i, l: l.Limb + ' · level now', t: 'select', list: () => P.levelList(S, l.Limb), v: l.LevelNow || '', show: isA })),
+      { t: 'html', html: () => `<p class="note warn wide">No limbs recorded for this person yet. Add them in Edit details so each limb's level is kept.</p>`, show: v => isA(v) && !bv.limbs.length },
+      { t: 'h', l: '4 · Donor and notes' },
       { n: 'Donor', l: 'Donor', t: 'select', list: 'Donor', v: visit.Donor || S.cfg.settings.DefaultDonor },
       { n: 'Notes', l: 'Notes', t: 'textarea', wide: true }
     ], v => {
       const names = v.StaffNames.filter(n => v.roles.includes(role[n]));
-      const work = v.workType !== 'None' ? { WorkType: v.workType, Components: v.workType === 'Maintenance' ? [] : v.Components, DeviceSource: v.DeviceSource, Item: v.Item, CertificateArchived: v.CertificateArchived, Phase: v.Phase } : null;
+      const work = v.workType !== 'None' ? { WorkType: v.workType, Limbs: v.Limbs, Components: v.workType === 'Maintenance' ? [] : v.Components, DeviceSource: v.DeviceSource, Item: v.Item, CertificateArchived: v.CertificateArchived, Phase: v.Phase } : null;
       const r = apply(P.completeVisit(S, d.id, {
         SessionTypes: v.SessionTypes, MHPSSFormat: v.MHPSSFormat, StaffInvolved: v.roles, StaffNames: names, Phase: v.Phase, Donor: v.Donor, Notes: v.Notes, work,
-        assessment: { AssessedBy: v.AssessedBy, AssessOutcome: v.AssessOutcome, Action: v.Action, SurgerySinceLast: v.SurgerySinceLast, SurgeryType: v.SurgeryType, SurgeryDate: v.SurgeryDate, CurrentAmputationLevel: v.CurrentAmputationLevel }
+        assessment: { AssessedBy: v.AssessedBy, AssessOutcome: v.AssessOutcome, Action: v.Action, SurgerySinceLast: v.SurgerySinceLast, SurgeryType: v.SurgeryType, SurgeryDate: v.SurgeryDate, SurgeryLimbs: v.SurgeryLimbs,
+          LimbLevels: bv.limbs.map((l, i) => ({ Limb: l.Limb, Level: v['al' + i] || '' })) }
       }), 'Visit', d.id);
-      if (st.view === 'find') go('today');
-      return 'Saved' + (r.department ? ' · ' + r.department : '') + (r.assessId ? ' · assessment added' : '') + (r.workId ? ' · device work added' : '');
-    });
+      if (st.view !== 'today' && st.view !== 'ben') go('today');
+      return 'Saved' + (r.department ? ' · ' + r.department : '') + (r.assessId ? ' · assessment added' : '') + (r.workIds.length ? ' · device work added' + (r.workIds.length > 1 ? ' (' + r.workIds.length + ' rows, one per limb)' : '') : '');
+    }, 'Save visit');
   },
 
   appt: d => {
@@ -411,9 +547,10 @@ const ACT = {
 
   work: d => {
     const bv = P.benView(S, d.id);
-    openForm('Device work', who(d.id) + '<br><span class="muted">For work done during a visit, use "Tick what happened" instead.</span>', [
+    openForm('Device work', who(d.id) + '<br><span class="muted">For work done during a visit, use Start visit / Record instead. This is for workshop jobs without a visit.</span>', [
       { n: 'WorkDate', l: 'Date', t: 'date', req: true, v: P.today() },
       { n: 'WorkType', l: 'Work type', t: 'radio', list: 'WorkType', req: true, wide: true },
+      limbPick(bv, () => true),
       { n: 'Phase', l: 'Prosthesis type', t: 'radio', list: 'Phase', v: bv.ben.lastPhase },
       { n: 'Components', l: 'Components used', t: 'chips', list: 'Components', wide: true, show: v => v.WorkType !== 'Maintenance' },
       { n: 'DeviceSource', l: 'Device source', t: 'radio', list: 'DeviceSource', v: 'HI' },
@@ -422,7 +559,7 @@ const ACT = {
       { n: 'Donor', l: 'Donor', t: 'select', list: 'Donor', v: S.cfg.settings.DefaultDonor },
       { n: 'CertificateArchived', l: 'Certificate archived', t: 'check' },
       { n: 'Notes', l: 'Notes', t: 'textarea', wide: true }
-    ], v => { if (v.WorkType === 'Maintenance') v.Components = []; apply(P.addDeviceWork(S, Object.assign({ NationalID: d.id }, v)), 'Device work', d.id); return 'Device work saved'; });
+    ], v => { if (v.WorkType === 'Maintenance') v.Components = []; const r = P.addDeviceWork(S, Object.assign({ NationalID: d.id }, v)); apply(r, 'Device work', d.id); return 'Device work saved' + (r.ids.length > 1 ? ' (' + r.ids.length + ' rows, one per limb)' : ''); });
   },
 
   ref: d => openForm('New referral', who(d.id) + '<br><span class="muted">Saved as Pending. Set the outcome later in Referrals.</span>', [
@@ -481,7 +618,7 @@ const ACT = {
   exportAll: async () => {
     const sheets = Object.keys(P.EXPORT_COLUMNS).map(k => {
       const cols = P.EXPORT_COLUMNS[k];
-      const data = [cols.map(c => ({ value: c, fontWeight: 'bold' }))].concat(P.rows(S, k).map(r => cols.map(c => {
+      const data = [cols.map(c => ({ value: c, fontWeight: 'bold' }))].concat(P.exportRows(S, k).map(r => cols.map(c => {
         const v = r[c]; if (v === undefined || v === null || v === '') return null;
         return typeof v === 'number' ? { value: v, type: Number } : { value: typeof v === 'boolean' ? (v ? 'TRUE' : 'FALSE') : String(v) };
       })));
@@ -523,6 +660,7 @@ const ACT = {
 };
 document.addEventListener('input', e => {
   if (e.target.id === 'q') { st.q = e.target.value; render(); }
+  if (e.target.id === 'gq') { st.q = e.target.value; st.statusFilter = ''; st.flaggedOnly = false; if (st.view !== 'people') go('people'); else render(); }
 });
 document.addEventListener('submit', e => e.preventDefault());
 // fill the users box when Settings opens

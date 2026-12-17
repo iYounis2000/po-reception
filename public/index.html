@@ -13,18 +13,21 @@
 <body>
 <header id="topbar" hidden>
   <div class="brand">P&amp;O Reception <small id="ver"></small></div>
-  <nav id="nav">
+  <nav id="nav" aria-label="Main">
     <a href="#" data-act="nav" data-view="today">Today</a>
-    <a href="#" data-act="nav" data-view="find">Find</a>
-    <a href="#" data-act="nav" data-view="referrals">Referrals</a>
-    <a href="#" data-act="nav" data-view="status">Status</a>
+    <a href="#" data-act="nav" data-view="people">People</a>
+    <a href="#" data-act="nav" data-view="followup">Follow-up <span id="fuCount" class="badge" hidden></span></a>
     <a href="#" data-act="nav" data-view="reports">Reports</a>
-    <a href="#" data-act="nav" data-view="settings">Settings</a>
   </nav>
-  <select id="branch" title="Branch"></select>
+  <span class="grow"></span>
+  <input id="gq" class="gsearch" type="search" placeholder="Search name, ID or phone" autocomplete="off" dir="auto" aria-label="Search people">
+  <button class="hbtn main" data-act="newVisit">+ New visit</button>
+  <button class="hbtn" data-act="register">+ New person</button>
+  <label class="hbranch" title="Branch"><span>Branch</span> <select id="branch" title="Branch"></select></label>
   <span id="sync" class="sync">…</span>
-  <span id="who" class="muted small"></span>
+  <a href="#" class="gear" data-act="nav" data-view="settings" title="Settings" aria-label="Settings"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><circle cx="12" cy="12" r="3"></circle><path d="M19.4 15a1.7 1.7 0 0 0 .3 1.8l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-1.8-.3 1.7 1.7 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1a1.7 1.7 0 0 0-1.1-1.5 1.7 1.7 0 0 0-1.8.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.7 1.7 0 0 0 .3-1.8 1.7 1.7 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1a1.7 1.7 0 0 0 1.5-1.1 1.7 1.7 0 0 0-.3-1.8l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.7 1.7 0 0 0 1.8.3H9a1.7 1.7 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.7 1.7 0 0 0 1 1.5 1.7 1.7 0 0 0 1.8-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0-.3 1.8V9a1.7 1.7 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1z"></path></svg></a>
 </header>
+<button id="fab" class="fab" data-act="newVisit" hidden>+ New visit</button>
 <div id="update" class="note" hidden>A new version of the app is ready. <button data-act="reload">Update now</button></div>
 
 <main>
