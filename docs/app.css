@@ -130,7 +130,7 @@ button.on { border-color: var(--g); background: var(--g2); }
 
 /* ── v4.3: HI blue, logo, footer, filter row, sub tabs, lists, dashboard ── */
 .brand { display: flex; align-items: center; gap: 8px; }
-.hilogo { height: 30px; width: auto; display: block; } .hilogo.big { height: 56px; margin: 0 auto 8px; }
+.hilogo { height: 38px; width: auto; display: block; } .hilogo.big { height: 80px; margin: 0 auto 8px; }
 .foot { text-align: center; color: var(--mut); font-size: 13px; padding: 18px 10px 26px; }
 .frow { display: flex; flex-wrap: wrap; gap: 8px 10px; align-items: flex-end; margin: 10px 0; }
 .frow label { display: flex; flex-direction: column; font-size: 12px; color: var(--mut); gap: 2px; min-width: 100px; flex: 1 1 110px; max-width: 200px; }
