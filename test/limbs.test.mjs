@@ -5,18 +5,18 @@ const apply = r => { r.writes.forEach(([c,id,d]) => { const k = Object.keys(P.CO
 // bilateral: right above knee + left below knee
 const id = '123456782';
 const reg = apply(P.register(S,{NationalID:id,FullName:'Bilateral Test',Phone:'1',Address:'x',Branch:'KH',arrivedNow:true,
-  Limbs:[{Limb:'Right leg',Level:'Above knee',Cause:'Blast',AmputationDate:'2025-01-02'},{Limb:'Left leg',Level:'Below knee',Cause:'Blast',AmputationDate:'2025-01-02'}]}));
+  Limbs:[{Limb:'Right leg',Level:'Above knee',Cause:'Bombing',AmputationDate:'2025-01-02'},{Limb:'Left leg',Level:'Below knee',Cause:'Bombing',AmputationDate:'2025-01-02'}]}));
 let b = S.bens.get(id);
-assert.equal(b.Limbs.length, 2); assert.equal(b.Limbs[0].Condition, 'Amputation');
-assert.equal(b.LimbSummary, 'Right leg: Above knee; Left leg: Below knee');
+assert.equal(b.Limbs.length, 2); assert.equal(b.Limbs[0].Cause, 'Bombing');
+assert.equal(b.LimbSummary, 'Right leg: Above knee, Bombing; Left leg: Below knee, Bombing');
 assert.equal(P.limbGroup(b.Limbs), 'Both legs');
 assert.ok(!P.missingFields(b).includes('Limbs'));
 // wrong level for an arm, duplicate limb
 assert.throws(()=>P.updateBen(S,id,{Limbs:[{Limb:'Right arm',Level:'Below knee'}]}), /not an arm level/);
 assert.throws(()=>P.updateBen(S,id,{Limbs:[{Limb:'Right leg'},{Limb:'Right leg'}]}), /twice/);
 // device work must say which limb; a pair = two rows
-assert.throws(()=>P.addDeviceWork(S,{NationalID:id,WorkType:'New prosthesis',Phase:'Temporary'}), /which limb/);
-const w = P.addDeviceWork(S,{NationalID:id,WorkType:'New prosthesis',Phase:'Temporary',Limbs:['Right leg','Left leg']});
+assert.throws(()=>P.addDeviceWork(S,{NationalID:id,WorkType:'Temporary prosthesis TT'}), /which limb/);
+const w = P.addDeviceWork(S,{NationalID:id,WorkType:'Temporary prosthesis TT',Limbs:['Right leg','Left leg']});
 assert.equal(w.writes.length, 2); apply(w);
 assert.deepEqual(w.writes.map(x=>x[2].LimbLevel), ['Above knee','Below knee']);
 // assessment with surgery on the left leg changes only that limb's level

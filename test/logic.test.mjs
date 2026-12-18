@@ -10,7 +10,7 @@ assert.ok(r.visitId);
 let tv = P.todayView(S); assert.equal(tv.queue.length,1);
 assert.equal(S.visits.get(r.visitId).AgeGroup,'Child');
 assert.throws(()=>P.completeVisit(S,r.visitId,{SessionTypes:['Assessment']}), /Action/);
-const c = apply(P.completeVisit(S,r.visitId,{SessionTypes:['Assessment','Physiotherapy'],StaffNames:['Fadi','Muhammad'],assessment:{Action:'Start casting',AssessedBy:'Muhammad'},work:{WorkType:'Repair',Components:['Liner']}}));
+const c = apply(P.completeVisit(S,r.visitId,{SessionTypes:['Assessment','Physiotherapy'],StaffNames:['Fadi','Muhammad'],assessment:{Action:'Start casting',AssessedBy:'Muhammad'},work:{WorkType:'Repair prosthesis',Components:['Liner']}}));
 assert.ok(c.assessId && c.workId); assert.equal(c.department,'Both');
 assert.equal(S.visits.get(r.visitId).StaffInvolved,'Physio, P&O technician');
 tv = P.todayView(S); assert.equal(tv.done.length,1); assert.equal(tv.queue.length,0);
