@@ -536,6 +536,23 @@ export function arrived(S, apptId) {
   return { writes: v.writes.concat([[COLL.appts, apptId, Object.assign({}, ap, { Status: 'Attended', LinkedVisitID: v.result })]]), result: v.result };
 }
 
+/** Change a scheduled appointment (date, time, purpose, branch, prosthesis type, notes). */
+export function updateAppointment(S, apptId, a) {
+  const ap = S.appts.get(apptId) || err('Appointment not found.');
+  if (ap.Status !== 'Scheduled') err('Only a scheduled appointment can be changed (this one is ' + ap.Status + ').');
+  const b = requireBen(S, ap.NationalID);
+  const date = ymd(a.ApptDate);
+  if (!isYmd(date)) err('Choose the appointment date.');
+  if (date < today()) err('The appointment date is in the past.');
+  if (!a.Purpose) err('Choose the purpose.');
+  checkList(S, 'ApptPurpose', a.Purpose, 'Purpose'); checkList(S, 'ApptSlot', a.ApptSlot, 'Time'); checkList(S, 'Phase', a.Phase, 'Prosthesis type');
+  const branch = a.Branch || ap.Branch || b.Branch; checkList(S, 'Branch', branch);
+  if (rows(S, 'appts').some(r => r.ApptID !== apptId && r.NationalID === b.NationalID && r.ApptDate === date && r.Status === 'Scheduled'))
+    err(b.FullName + ' already has another appointment on ' + date + '.');
+  const moved = date !== ap.ApptDate;
+  return { writes: [[COLL.appts, apptId, Object.assign({}, ap, { ApptDate: date, ApptSlot: a.ApptSlot || '', Branch: branch, Purpose: a.Purpose, Phase: a.Phase || '',
+    Notes: a.Notes || '', UpdatedAt: nowIso() }, moved ? { CalledAt: '', CalledBy: '', MovedFrom: ap.ApptDate } : {})]], result: moved };
+}
 /** Tomorrow's calls: tick that the person was called about their appointment. */
 export function markCalled(S, apptId, called, who) {
   const ap = S.appts.get(apptId) || err('Appointment not found.');

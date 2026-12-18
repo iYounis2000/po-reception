@@ -72,6 +72,9 @@ await btn('Book appointment'); await p.$eval('#dlgBody [name=ApptDate]', (e) => 
 await btn('Follow-up'); await btn("Tomorrow's calls"); await shot('08-calls');
 ok('calls list', (await txt()).includes('0599111222'));
 await p.click('input[data-act=called]'); await sleep(400); ok('called ticked', (await txt()).includes('Called ·') || await p.$eval('input[data-act=called]', e => e.checked));
+// 7b) change the appointment from the follow-up list
+await btn('To follow up'); await btn('Edit'); await chip('Assessment'); await p.click('#dlgOk'); await sleep(400);
+ok('appointment changed', !(await err()) && (await txt()).includes('Assessment'));
 // 8) follow-up
 await btn('To follow up'); await shot('09-followup');
 // 9) people filters
