@@ -176,3 +176,10 @@ tr.called td { background: #f2f8fd; } tr.called td:not(.acts) { color: var(--mut
   * { -webkit-print-color-adjust: exact; print-color-adjust: exact; }
 }
 @media (max-width: 700px) { .frow label { flex: 1 1 140px; } .dgrid { grid-template-columns: 1fr; } .brow { grid-template-columns: 40% 1fr; } }
+
+/* dashboard → PDF file: fixed width, no buttons, printed footer line */
+.dash.pdfmode { width: 1000px; background: #fff; padding: 4px; }
+.dash.pdfmode .noprint { display: none !important; }
+.dash.pdfmode .printonly { display: block; }
+.dash.pdfmode .dgrid { grid-template-columns: 1fr 1fr; }
+.dash.pdfmode .cards.tiles { grid-template-columns: repeat(4, 1fr); }

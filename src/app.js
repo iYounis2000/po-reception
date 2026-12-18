@@ -133,7 +133,7 @@ const VIEWS = {
       <td class="acts"><button data-act="tick" data-id="${r.VisitID}">Record</button> <button class="primary" data-act="finish" data-id="${r.VisitID}">Finish</button>${r.Did ? '' : ` <button class="link" data-act="void" data-k="visits" data-id="${r.VisitID}" title="Remove this arrival (added by mistake)">remove</button>`}</td></tr>`), 'No open visits.')}</section>
     <section><h3>Expected today <span class="n">${d.expected.length}</span> <span class="muted small">Check in opens their visit</span></h3>
     ${table(['Time', 'Name', 'Phone', 'Purpose', ''], d.expected.map(r => `<tr><td>${esc(r.ApptSlot)}</td><td>${nameLink(r.NationalID, r.FullName)}</td><td>${esc(r.Phone)}</td><td>${esc(r.Purpose)}</td>
-      <td class="acts"><button class="primary" data-act="arrived" data-id="${r.ApptID}">Check in</button> <button data-act="cancelAppt" data-id="${r.ApptID}">Cancel</button></td></tr>`), 'No more appointments today.')}</section>
+      <td class="acts"><button class="primary" data-act="arrived" data-id="${r.ApptID}">Check in</button> <button data-act="editAppt" data-id="${r.ApptID}">Edit</button> <button data-act="cancelAppt" data-id="${r.ApptID}">Cancel</button></td></tr>`), 'No more appointments today.')}</section>
     <section><h3>Finished today <span class="n">${fin.length}</span></h3>
     ${table(['Arrived', 'Name', 'What was done', 'Outcome', 'Staff', ''], fin.map(r => `<tr><td>${esc(r.Arrived)}</td><td>${nameLink(r.NationalID, r.FullName)}</td><td class="small">${esc(r.Did || '—')}</td><td>${chip(r.VisitOutcome, 'blue')}</td><td class="small">${esc(r.StaffNames)}</td>
       <td class="acts"><button data-act="tick" data-id="${r.VisitID}">Add more</button></td></tr>`), 'Nothing finished yet.')}</section>`;
@@ -205,7 +205,7 @@ const VIEWS = {
         <td class="acts"><button data-act="appt" data-id="${esc(r.NationalID)}">Book</button> <button class="link" data-act="close" data-id="${esc(r.NationalID)}">discharge</button></td></tr>`), 'Nobody.')}
       ${more(notSeen, 'ns')}</section>
     <section><h3>Coming appointments <span class="n">${f.coming.length}</span></h3><p class="muted small">Next 7 days.</p>${table(['Date', 'Time', 'Name', 'Purpose', ''], f.coming.map(a => `<tr><td>${esc(a.ApptDate)}</td><td>${esc(a.ApptSlot)}</td><td>${nameLink(a.NationalID, a.FullName)}</td><td>${esc(a.Purpose)}</td>
-      <td class="acts"><button data-act="cancelAppt" data-id="${a.ApptID}">Cancel</button></td></tr>`), 'No appointments in the next 7 days.')}</section>`;
+      <td class="acts"><button data-act="editAppt" data-id="${a.ApptID}">Edit</button> <button data-act="cancelAppt" data-id="${a.ApptID}">Cancel</button></td></tr>`), 'No appointments in the next 7 days.')}</section>`;
   },
 
   records() {
@@ -229,7 +229,7 @@ const VIEWS = {
     d.visits.forEach(r => add('Visits', 'visits', r, r.VisitDate, (r.SessionTypes || '(nothing ticked yet)') + (r.MHPSSFormat ? ' · MHPSS ' + r.MHPSSFormat : '') + (r.VisitOutcome ? ' → ' + r.VisitOutcome : ''), [r.StaffNames, r.Phase, r.Donor && 'Donor ' + r.Donor, r.LinkedApptID ? 'Booked' : 'Walk-in'].filter(Boolean).join(' · ')));
     d.deviceWork.forEach(r => add('Devices', 'work', r, r.WorkDate, [r.Limb && [r.Limb, r.LimbLevel].filter(Boolean).join(' '), r.WorkType, P.phaseOfType(r.WorkType) ? '' : r.Phase].filter(Boolean).join(' · '), [r.DoneBy && 'by ' + r.DoneBy, r.Received, r.DeviceSource, r.Components, r.Donor && 'Donor ' + r.Donor, r.CertificateArchived ? 'certificate archived' : ''].filter(Boolean).join(' · ')));
     d.assessments.forEach(r => add('Assessments', 'assess', r, r.AssessDate, [r.AssessNo ? '#' + r.AssessNo : '', r.AssessOutcome, r.Action].filter(Boolean).join(' · '), [r.Diagnosis && 'Diagnosis: ' + r.Diagnosis, r.AssessedBy, r.Physio && 'Physio ' + r.Physio, [r.SurgerySinceLast === 'Yes' ? 'surgery' : '', r.SurgeryType, r.SurgeryLimbs, r.SurgeryDate].filter(Boolean).join(' '), r.CurrentAmputationLevel].filter(Boolean).join(' · ')));
-    d.appointments.forEach(r => add('Appointments', null, r, r.ApptDate, [r.ApptSlot, r.Purpose].filter(Boolean).join(' · '), r.Status, r.Status === 'Scheduled' ? `<button data-act="cancelAppt" data-id="${r.ApptID}">Cancel</button>` : ''));
+    d.appointments.forEach(r => add('Appointments', null, r, r.ApptDate, [r.ApptSlot, r.Purpose].filter(Boolean).join(' · '), r.Status, r.Status === 'Scheduled' ? `<button data-act="editAppt" data-id="${r.ApptID}">Edit</button> <button data-act="cancelAppt" data-id="${r.ApptID}">Cancel</button>` : ''));
     d.referrals.forEach(r => add('Referrals', 'refs', r, r.RefDate, [r.Direction, r.Organization, r.Outcome].filter(Boolean).join(' · '), r.FocalPoint, r.Outcome === 'Pending' && P.isLive(r) ? `<button data-act="refOutcome" data-id="${r.RefID}">Set outcome</button>` : ''));
     d.documents.forEach(r => add('Documents', 'docs', r, r.DocDate, `<a href="${esc(r.FileURL)}" target="_blank" rel="noopener">${esc(r.FileName || r.DocType || 'Open')}</a>`, r.DocType, '', true));
     d.closures.forEach(r => add('Discharged', 'closures', r, r.ClosureDate, 'Discharged · ' + (r.Reason || ''), [cases.length > 1 ? 'end of case ' + P.caseNoOn(S, id, r.ClosureDate) : '', r.Notes].filter(Boolean).join(' · ')));
@@ -356,7 +356,7 @@ function callsView() {
     ${Object.keys(by).length ? Object.entries(by).map(([br, a]) => `<section><h3>${esc(br)} <span class="n">${a.length}</span></h3>
     ${table(['Time', 'Name', 'Phone', 'Purpose', 'Called'], a.map(r => `<tr class="${r.CalledAt ? 'called' : ''}"><td>${esc(r.ApptSlot || '—')}</td><td>${nameLink(r.NationalID, r.FullName)}${r.Governorate ? ' <span class="muted small">' + esc(r.Governorate) + '</span>' : ''}</td>
       <td><a href="tel:${esc(r.Phone)}">${esc(r.Phone)}</a>${r.Phone2 ? ` / <a href="tel:${esc(r.Phone2)}">${esc(r.Phone2)}</a>` : ''}</td><td>${esc(r.Purpose)}</td>
-      <td class="acts"><label class="tick"><input type="checkbox" data-act="called" data-id="${r.ApptID}"${r.CalledAt ? ' checked' : ''}> ${r.CalledAt ? 'Called' + (r.CalledBy ? ' · ' + esc(String(r.CalledBy).split('@')[0]) : '') : 'Called'}</label></td></tr>`))}</section>`).join('')
+      <td class="acts"><button class="link" data-act="editAppt" data-id="${r.ApptID}">change</button> <label class="tick"><input type="checkbox" data-act="called" data-id="${r.ApptID}"${r.CalledAt ? ' checked' : ''}> ${r.CalledAt ? 'Called' + (r.CalledBy ? ' · ' + esc(String(r.CalledBy).split('@')[0]) : '') : 'Called'}</label></td></tr>`))}</section>`).join('')
       : '<section><p class="muted">No appointments on this day.</p></section>'}`;
 }
 
@@ -416,11 +416,11 @@ function dashView() {
   st.dash = d;
   const rng = (l, a, b) => `<button data-act="dashRange" data-from="${a}" data-to="${b}"${f.from === a && f.to === b ? ' class="on"' : ''}>${l}</button>`;
   const tile = (n, l) => `<div class="card"><b>${n}</b><span>${esc(l)}</span></div>`;
-  return `<div class="dash"><div class="row between head"><div><h2>Dashboard · ${esc(branchName())}</h2><p class="muted">${esc(d.from)} to ${esc(d.to)} · totals only, no names or IDs</p></div>
+  return `<div class="dash"><div class="row between head pdfblock"><div><h2>Dashboard · ${esc(branchName())}</h2><p class="muted">${esc(d.from)} to ${esc(d.to)} · totals only, no names or IDs</p></div>
     <div class="row noprint"><button data-act="dashPdf" class="primary">Download PDF</button><button data-act="dashXl">Excel</button></div></div>
     <div class="row wrap noprint frow" data-f="df">${rng('This month', m0, t)}${rng('Last month', pm.slice(0, 8) + '01', pm)}${rng('This year', t.slice(0, 5) + '01-01', t)}
       <label>From<input type="date" data-k="from" value="${esc(f.from)}"></label><label>To<input type="date" data-k="to" value="${esc(f.to)}"></label>${branchSel(st.branch)}</div>
-    <div class="cards tiles">${d.tiles.map(x => tile(x[1], x[0])).join('')}</div>
+    <div class="cards tiles pdfblock">${d.tiles.map(x => tile(x[1], x[0])).join('')}</div>
     <div class="dgrid">
       <section class="wide2"><h3>Visits per month</h3><p class="muted small">Last 12 months up to ${esc(monthName(d.to.slice(0, 7)))}.</p>${cols(d.perMonth)}</section>
       <section><h3>Device work: donations and prostheses</h3>${bars(d.workTypes, { two: ['Donations', 'Prostheses'] })}<p class="muted small">A bilateral fitting (two limbs, same day) = 1 donation, 2 prostheses.</p></section>
@@ -623,7 +623,38 @@ const ACT = {
     [['Records', st.workRows.length], ['Donations (one per person per date)', P.donations(st.workRows)], ['Prostheses (one per limb)', P.prostheses(st.workRows)]]),
   xlCalls: () => { const day = st.callDay || P.addDays(P.today(), 1); xlList('Calls ' + day, P.callsFor(S, day).filter(a => !st.branch || a.Branch === st.branch).map(a => ({ Branch: a.Branch, Time: a.ApptSlot, FullName: a.FullName, Phone: a.Phone, Phone2: a.Phone2, Purpose: a.Purpose, Called: a.CalledAt ? 'Yes' : '' }))); },
   dashRange: d => { st.df = { from: d.from, to: d.to }; render(); },
-  dashPdf: () => { const t = document.title; document.title = 'P&O dashboard ' + st.dash.from + ' to ' + st.dash.to + (st.branch ? ' ' + st.branch : ''); window.print(); setTimeout(() => { document.title = t; }, 1000); },
+  /* A real PDF file (window.print does nothing in an installed app on phones). Pages break between charts. */
+  dashPdf: async () => {
+    toast('Making the PDF…');
+    const [{ default: html2canvas }, { jsPDF }] = await Promise.all([import('html2canvas-pro'), import('jspdf')]);
+    const el = document.querySelector('.dash');
+    el.classList.add('pdfmode');
+    let canvas, cuts;
+    try {
+      await new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)));
+      const top = el.getBoundingClientRect().top;
+      // places where a page may end: under each block
+      cuts = [...el.querySelectorAll('.pdfblock, .dgrid > section')].map(x => x.getBoundingClientRect().bottom - top + 6);
+      canvas = await html2canvas(el, { scale: 2, backgroundColor: '#ffffff', logging: false });
+    } finally { el.classList.remove('pdfmode'); }
+    const pdf = new jsPDF({ unit: 'mm', format: 'a4' });
+    const W = 190, H = 277, k = canvas.width / el.scrollWidth; // canvas px per css px
+    const pagePx = Math.floor(H / W * canvas.width);
+    const ends = uniqL(cuts.map(c => Math.round(c * k)).filter(c => c > 0 && c <= canvas.height)).sort((a, b) => a - b).concat(canvas.height);
+    let y = 0, first = true;
+    while (y < canvas.height - 4) {
+      let end = Math.max(...ends.filter(c => c > y && c - y <= pagePx), 0);
+      if (!end) end = Math.min(y + pagePx, canvas.height); // one block taller than a page
+      const part = document.createElement('canvas'); part.width = canvas.width; part.height = end - y;
+      part.getContext('2d').drawImage(canvas, 0, y, canvas.width, end - y, 0, 0, canvas.width, end - y);
+      if (!first) pdf.addPage();
+      pdf.addImage(part.toDataURL('image/jpeg', 0.92), 'JPEG', 10, 10, W, (end - y) * W / canvas.width);
+      first = false; y = end;
+    }
+    const d = st.dash;
+    pdf.save('P&O dashboard ' + d.from + ' to ' + d.to + (st.branch ? ' ' + st.branch : '') + '.pdf');
+    toast('PDF downloaded');
+  },
   dashXl: async () => {
     const d = st.dash, R = [[{ value: 'P&O dashboard ' + d.from + ' to ' + d.to + (st.branch ? ' · ' + st.branch : ''), fontWeight: 'bold' }]];
     const part = (title, rows, heads) => { R.push([]); R.push([{ value: title, fontWeight: 'bold' }]); if (heads) R.push(heads.map(h => ({ value: h, fontWeight: 'bold' }))); rows.forEach(r => R.push(r.map((x, i) => i ? { value: Number(x) || 0, type: Number } : { value: String(x) }))); };
@@ -782,6 +813,18 @@ const ACT = {
       { n: 'Phase', l: 'Prosthesis type', t: 'radio', list: 'Phase', v: bv.ben.lastPhase },
       { n: 'Notes', l: 'Notes', t: 'textarea', wide: true }
     ], v => { apply(P.addAppointment(S, Object.assign({ NationalID: d.id }, v)), 'Appointment', d.id); return 'Appointment saved for ' + v.ApptDate; });
+  },
+
+  editAppt: d => {
+    const ap = S.appts.get(d.id);
+    openForm('Change appointment', who(ap.NationalID) + (ap.CalledAt ? '<br><span class="muted">Already called. Changing the date clears the Called tick.</span>' : ''), [
+      { n: 'ApptDate', l: 'Date', t: 'date', req: true, v: ap.ApptDate },
+      { n: 'ApptSlot', l: 'Time', t: 'radio', list: 'ApptSlot', v: ap.ApptSlot || '' },
+      { n: 'Purpose', l: 'Purpose', t: 'radio', list: () => uniqL(lists().ApptPurpose.concat([ap.Purpose])), req: true, wide: true, v: ap.Purpose },
+      { n: 'Branch', l: 'Branch', t: 'radio', list: 'Branch', v: ap.Branch || '' },
+      { n: 'Phase', l: 'Prosthesis type', t: 'radio', list: 'Phase', v: ap.Phase || '' },
+      { n: 'Notes', l: 'Notes', t: 'textarea', wide: true, v: ap.Notes || '' }
+    ], v => { const moved = apply(P.updateAppointment(S, d.id, v), 'Change appointment', ap.NationalID + ' ' + d.id); return moved ? 'Appointment moved to ' + v.ApptDate : 'Appointment saved'; });
   },
 
   work: d => {

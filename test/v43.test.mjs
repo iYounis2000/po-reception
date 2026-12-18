@@ -35,3 +35,10 @@ console.log(P.upgradeConfig({lists:{Branch:['KH','ZW'],WorkType:['New prosthesis
 const tom=P.addDays(P.today(),1); const ap=apply(P.addAppointment(S,{NationalID:'000000018',ApptDate:tom,Purpose:'Fitting'}));
 apply(P.markCalled(S,ap,true,'me')); console.log(P.callsFor(S,tom)[0].CalledBy);
 console.log('ok');
+// change an appointment
+{ const S2 = S; const tom2 = P.addDays(P.today(), 2);
+  const ids = [...S2.appts.keys()]; const id0 = ids[0];
+  const moved = P.updateAppointment(S2, id0, { ApptDate: tom2, Purpose: 'Assessment', ApptSlot: 'Morning' }); apply(moved);
+  assert.equal(S2.appts.get(id0).ApptDate, tom2); assert.equal(S2.appts.get(id0).CalledAt, ''); assert.equal(S2.appts.get(id0).Purpose, 'Assessment');
+  assert.throws(() => P.updateAppointment(S2, id0, { ApptDate: '2020-01-01', Purpose: 'Fitting' }), /past/);
+  console.log('appt edit ok'); }
