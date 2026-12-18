@@ -42,3 +42,15 @@ console.log('ok');
   assert.equal(S2.appts.get(id0).ApptDate, tom2); assert.equal(S2.appts.get(id0).CalledAt, ''); assert.equal(S2.appts.get(id0).Purpose, 'Assessment');
   assert.throws(() => P.updateAppointment(S2, id0, { ApptDate: '2020-01-01', Purpose: 'Fitting' }), /past/);
   console.log('appt edit ok'); }
+// edit device work
+{ const wid = [...S.work.keys()][0]; const before = S.work.get(wid);
+  const r = P.updateDeviceWork(S, wid, Object.assign({}, before, { WorkType: 'Definitive prosthesis TF', DoneBy: 'Zainab', Received: 'New socket' })); apply(r);
+  const w = S.work.get(wid); assert.equal(w.Phase, 'Definitive'); assert.equal(w.DoneBy, 'Zainab'); assert.ok(r.result.some(x => x.startsWith('WorkType')));
+  assert.throws(() => P.updateDeviceWork(S, wid, Object.assign({}, w, { Limb: 'Right arm' })), /not one of/);
+  console.log('work edit ok'); }
+{ const vid = [...S.visits.keys()][0]; const v = S.visits.get(vid);
+  const r = P.updateVisit(S, vid, Object.assign({}, v, { SessionTypes: P.asList(v.SessionTypes), StaffNames: ['Fadi'], VisitOutcome: 'Other' })); apply(r);
+  assert.equal(S.visits.get(vid).VisitOutcome, 'Other'); assert.ok(r.result.length);
+  const aid = [...S.assess.keys()][0]; const a = S.assess.get(aid);
+  apply(P.updateAssessment(S, aid, Object.assign({}, a, { Diagnosis: 'changed' }))); assert.equal(S.assess.get(aid).Diagnosis, 'changed');
+  console.log('record edits ok'); }

@@ -237,10 +237,15 @@ const VIEWS = {
     const kinds = ['All', 'Visits', 'Devices', 'Assessments', 'Appointments', 'Referrals', 'Documents'];
     const KC = { Visits: 'green', Devices: 'blue', Assessments: 'warn', Appointments: 'blue', Referrals: '', Documents: '', Discharged: 'bad' };
     const one = { Visits: 'Visit', Devices: 'Device', Assessments: 'Assessment', Appointments: 'Appointment', Referrals: 'Referral', Documents: 'Document', Discharged: 'Discharged' };
+    const EDIT = { Visits: ['editVisit', 'VisitID'], Devices: ['editWork', 'WorkID'], Assessments: ['editAssess', 'AssessID'], Referrals: ['refEdit', 'RefID'], Documents: ['editDoc', 'DocID'], Discharged: ['editClosure', 'ClosureID'] };
+    const editBtn = h => {
+      if (h.kind === 'Appointments') return h.r.Status !== 'Scheduled' && h.r.Status !== 'Voided' ? `<button data-act="editPastAppt" data-id="${h.r.ApptID}">Edit</button>` : '';
+      const e = EDIT[h.kind]; return e && P.isLive(h.r) ? `<button data-act="${e[0]}" data-id="${h.r[e[1]]}">Edit</button>` : '';
+    };
     const shown = H.filter(h => st.hist === 'All' || h.kind === st.hist);
     const row = h => `<div class="ev${live(h.r) ? '' : ' voided'}"><div class="evd">${esc(h.date)}</div>
       <div class="evb"><div>${chip(one[h.kind], KC[h.kind])} <b>${h.kind === 'Documents' ? h.text : esc(h.text)}</b> ${live(h.r) ? '' : chip(h.r.Status === 'Cancelled' ? 'cancelled' : 'voided', 'bad')}</div>${h.by ? `<span class="muted small">${esc(h.by)}</span>` : ''}</div>
-      <div class="eva">${h.extra}${h.k && P.isLive(h.r) ? ` <button class="link" data-act="void" data-k="${h.k}" data-id="${h.r[P.EVENTS[h.k].id]}" title="Entered by mistake? Void it">void</button>` : ''}</div></div>`;
+      <div class="eva">${h.extra}${editBtn(h)}${h.k && P.isLive(h.r) ? ` <button class="link" data-act="void" data-k="${h.k}" data-id="${h.r[P.EVENTS[h.k].id]}" title="Entered by mistake? Void it">void</button>` : ''}</div></div>`;
     return `<div class="row between head"><div><a href="#" data-act="back" class="small">← Back</a><h2><span dir="auto">${esc(b.FullName)}</span></h2>
       <div class="muted">ID ${esc(id)} ${P.isTempId(id) ? chip('temporary ID', 'warn') : ''} · ${chip(s.CurrentStatus || 'Registered')} ${s.Active === 'Yes' ? chip('active', 'green') : chip('not active')} ${b.AgeGroupNow ? chip(b.AgeGroupNow, 'blue') : ''} ${s.Flag ? chip(s.Flag, 'warn') : ''}
       · last visit ${esc(s.LastVisitDate || '—')}${cases.length > 1 || s.CurrentStatus === 'Discharged' ? ' · case ' + s.CaseNo + (cases.length > 1 ? ' of ' + cases.length : '') : ''} ${neverChip(id)}</div></div>
@@ -390,9 +395,9 @@ function workView() {
     <div class="frow" data-f="wf">${monthSel(f.month)}${branchSel(st.branch)}${fsel('type', 'Type', opts(uniqL(lists().WorkType.concat(P.rows(S, 'work').map(w => w.WorkType)))), f.type)}
       ${fsel('donor', 'Donor', opts(lists().Donor), f.donor)}${fsel('limb', 'Limb', [['', 'All'], ['Leg', 'Any leg'], ['Arm', 'Any arm']].concat(lists().Limb.map(x => [x, x])), f.limb)}
       ${fsel('by', 'Done by', opts(techs), f.by)}${any ? '<button data-act="clearF" data-f="wf">Clear</button>' : ''}<button data-act="xlWork">Excel</button></div>
-    <section>${table(['Date', 'Name', 'Type', 'Limb', 'Done by', 'Received', 'Donor', 'Branch'], list.slice(0, 500).map(w => `<tr><td>${esc(w.WorkDate)}</td><td>${nameLink(w.NationalID, w.FullName)}</td>
+    <section>${table(['Date', 'Name', 'Type', 'Limb', 'Done by', 'Received', 'Donor', 'Branch', ''], list.slice(0, 500).map(w => `<tr><td>${esc(w.WorkDate)}</td><td>${nameLink(w.NationalID, w.FullName)}</td>
       <td>${esc(w.WorkType)}${!P.phaseOfType(w.WorkType) && w.Phase ? ' <span class="muted small">' + esc(w.Phase) + '</span>' : ''}</td><td>${esc([w.Limb, w.LimbLevel].filter(Boolean).join(' · ') || '—')}</td><td>${esc(w.DoneBy)}</td>
-      <td class="small" dir="auto">${esc([w.Received, w.Components].filter(Boolean).join(' · '))}</td><td>${esc(w.Donor)}</td><td>${esc(w.Branch)}</td></tr>`), 'No device work matches.')}
+      <td class="small" dir="auto">${esc([w.Received, w.Components].filter(Boolean).join(' · '))}</td><td>${esc(w.Donor)}</td><td>${esc(w.Branch)}</td><td class="acts"><button data-act="editWork" data-id="${w.WorkID}">Edit</button></td></tr>`), 'No device work matches.')}
     ${list.length > 500 ? '<p class="muted small">Showing 500. Excel has them all.</p>' : ''}</section>`;
 }
 
@@ -501,6 +506,12 @@ function openForm(title, sub, fields, onSubmit, okLabel) {
 }
 $('#dlgCancel').onclick = e => { e.preventDefault(); $('#dlg').close(); };
 
+/** Save an edit; the change log gets each changed field (old → new). */
+function saveEdit(res, action, details) {
+  if (!res.result.length) return 'No changes';
+  DB.save(res.writes, action, details + ': ' + res.result.join('; '));
+  return 'Saved · ' + res.result.length + ' change' + (res.result.length > 1 ? 's' : '');
+}
 function apply(res, action, details) { DB.save(res.writes, action, details); return res.result; }
 const benName = id => (S.bens.get(id) || {}).FullName || id;
 const who = id => `<b dir="auto">${esc(benName(id))}</b> · ${esc(id)}`;
@@ -615,7 +626,7 @@ const ACT = {
       { n: 'OutcomeDate', l: 'Outcome date', t: 'date', v: r.OutcomeDate || P.today(), show: v => v.Outcome !== 'Pending' },
       { n: 'InSurveyCTO', l: 'Entered in SurveyCTO?', t: 'radio', list: 'YesNo', v: r.InSurveyCTO || '', show: v => v.Outcome === 'Successful' },
       { n: 'Notes', l: 'Notes', t: 'textarea', wide: true, v: r.Notes || '' }
-    ], v => { apply(P.updateReferral(S, d.id, v), 'Edit referral', d.id); return 'Referral saved'; });
+    ], v => saveEdit(P.updateReferral(S, d.id, v), 'Edit referral', r.NationalID + ' ' + d.id));
   },
   xlPeople: () => xlList('People', st.peopleList.map(r => { const b = S.bens.get(r.NationalID) || {}; return { NationalID: r.NationalID, FullName: r.FullName, Phone: b.Phone, Branch: b.Branch, Governorate: b.Governorate, Status: r.CurrentStatus, Case: r.CaseNo, RegDate: b.RegDate, LastVisit: r.LastVisitDate, DaysSinceLastVisit: r.DaysSinceLastVisit, Limbs: r.Limbs, Diagnosis: r.LatestDiagnosis, EverAssessed: P.hasAssessment(S, r.NationalID) ? 'Yes' : 'No' }; })),
   xlRefs: () => xlList('Referrals', st.refList.map(r => ({ Date: r.RefDate, NationalID: r.NationalID, FullName: r.FullName, Phone: r.Phone, Branch: r.Branch, Direction: r.Direction, Organization: r.Organization, FocalPoint: r.FocalPoint, Reason: r.Reason, Outcome: r.Outcome, OutcomeDate: r.OutcomeDate, DaysWaiting: r.DaysWaiting, InSurveyCTO: r.InSurveyCTO, Notes: r.Notes }))),
@@ -758,6 +769,12 @@ const ACT = {
     const hasA = P.rows(S, 'assess').some(a => a.VisitID === d.id && P.isLive(a));
     const done = P.asList(visit.SessionTypes);
     const isA = v => v.SessionTypes.includes('Assessment') && !hasA;
+    // who assessed / which physio / which technician come from the staff already ticked in part 1: asked again only if more than one fits
+    const TECH = ['P&O technician', 'Technical Officer'];
+    const picked = (v, roles) => v.StaffNames.filter(n => v.roles.includes(role[n]) && (!roles || roles.includes(role[n])));
+    const pickOr = (v, roles, all) => { const p = picked(v, roles); return p.length ? p : all(); };
+    const one = (v, roles) => { const p = picked(v, roles); return p.length === 1 ? p[0] : ''; };
+    const fromTicked = (v, roles) => picked(v, roles).length !== 1;
     openForm('Record what happened', who(visit.NationalID) + ` · arrived ${esc(P.hhmm(visit.CreatedAt))}` + (visit.LinkedApptID && S.appts.get(visit.LinkedApptID) ? ' · appointment: ' + esc(S.appts.get(visit.LinkedApptID).Purpose) : ' · walk-in') + (done.length || prevWork.length ? `<br><span class="muted">Already saved: ${esc(done.concat(prevWork).join(', '))}. Tick only what is new.</span>` : ''), [
       { t: 'h', l: '1 · Who worked with them' },
       { n: 'roles', l: 'Roles', t: 'chips', list: 'Roles', v: P.asList(visit.StaffInvolved), wide: true },
@@ -769,14 +786,16 @@ const ACT = {
       { n: 'MHPSSFormat', l: 'MHPSS format', t: 'radio', list: 'MHPSSFormat', v: 'Individual', show: v => v.SessionTypes.includes('MHPSS session') },
       limbPick(bv, v => v.workType !== 'None'),
       { n: 'Phase', l: 'Prosthesis type', t: 'radio', list: 'Phase', v: visit.Phase || bv.ben.lastPhase || '', show: v => v.workType !== 'None' && !P.phaseOfType(v.workType), hint: 'Temporary or Definitive, if it applies' },
-      { n: 'DoneBy', l: 'Done by (technician)', t: 'radio', list: techList, show: v => v.workType !== 'None', wide: true },
+      { n: 'DoneBy', l: 'Done by (technician)', t: 'radio', list: v => pickOr(v, TECH, techList), show: v => v.workType !== 'None' && fromTicked(v, TECH), wide: true },
       { n: 'Received', l: 'What the beneficiary received', t: 'textarea', wide: true, show: v => v.workType !== 'None' },
       { n: 'Components', l: 'Components used (optional)', t: 'chips', list: 'Components', wide: true, show: v => v.workType !== 'None' && !P.isMaintType(v.workType), req: false },
       { n: 'DeviceSource', l: 'Device source', t: 'radio', list: 'DeviceSource', v: 'HI', show: v => v.workType !== 'None' },
       { n: 'Item', l: 'Item / details', show: v => v.workType !== 'None' },
       { n: 'CertificateArchived', l: 'Certificate archived', t: 'check', show: v => v.workType !== 'None' },
-      { n: 'AssessedBy', l: 'Assessed by', t: 'radio', list: v => v.StaffNames.length ? v.StaffNames : (S.cfg.staff || []).map(s => s.name), show: isA },
-      { n: 'Physio', l: 'Physio who saw them', t: 'radio', list: () => staffOf('Physio'), show: isA },
+      { n: 'AssessedBy', l: 'Assessed by', t: 'radio', list: v => pickOr(v, TECH, () => picked(v).length ? picked(v) : (S.cfg.staff || []).map(s => s.name)), show: v => isA(v) && fromTicked(v, TECH) },
+      { n: 'Physio', l: 'Physio who saw them', t: 'radio', list: v => pickOr(v, ['Physio'], () => staffOf('Physio')), show: v => isA(v) && picked(v, ['Physio']).length > 1 },
+      { t: 'html', html: v => `<p class="muted small wide">From the staff ticked above: ${esc([one(v, TECH) && (isA(v) ? 'assessed by ' : 'done by ') + one(v, TECH), isA(v) && one(v, ['Physio']) && 'physio ' + one(v, ['Physio'])].filter(Boolean).join(' · '))}</p>`,
+        show: v => (isA(v) || v.workType !== 'None') && (!!one(v, TECH) || (isA(v) && !!one(v, ['Physio']))) },
       { n: 'Diagnosis', l: 'Diagnosis (التشخيص)', t: 'textarea', wide: true, show: isA },
       { n: 'AssessOutcome', l: 'Assessment outcome', t: 'select', list: 'AssessOutcome', show: isA },
       { n: 'Action', l: 'Action (decision)', t: 'select', list: 'AssessAction', req: true, show: isA },
@@ -792,6 +811,9 @@ const ACT = {
       { n: 'VisitOutcome', l: 'Visit outcome (after the session)', t: 'radio', list: 'VisitOutcome', wide: true, v: visit.VisitOutcome || '', hint: 'Leave empty if the session is not over yet: the visit stays open on Today.' }
     ], v => {
       const names = v.StaffNames.filter(n => v.roles.includes(role[n]));
+      if (!fromTicked(v, TECH)) { v.AssessedBy = one(v, TECH); v.DoneBy = one(v, TECH); }
+      if (picked(v, ['Physio']).length === 1) v.Physio = one(v, ['Physio']);
+      if (v.AssessedBy && !picked(v).includes(v.AssessedBy) && !(S.cfg.staff || []).some(x => x.name === v.AssessedBy)) v.AssessedBy = '';
       const work = v.workType !== 'None' ? { WorkType: v.workType, Limbs: v.Limbs, Components: P.isMaintType(v.workType) ? [] : v.Components, DeviceSource: v.DeviceSource, Item: v.Item, CertificateArchived: v.CertificateArchived, Phase: v.Phase, DoneBy: v.DoneBy, Received: v.Received } : null;
       const r = apply(P.completeVisit(S, d.id, {
         SessionTypes: v.SessionTypes, MHPSSFormat: v.MHPSSFormat, StaffInvolved: v.roles, StaffNames: names, Phase: P.phaseOfType(v.workType) || v.Phase, Donor: v.Donor, Notes: v.Notes, work,
@@ -844,6 +866,90 @@ const ACT = {
       { n: 'CertificateArchived', l: 'Certificate archived', t: 'check' },
       { n: 'Notes', l: 'Notes', t: 'textarea', wide: true }
     ], v => { if (P.isMaintType(v.WorkType)) v.Components = []; const r = P.addDeviceWork(S, Object.assign({ NationalID: d.id }, v)); apply(r, 'Device work', d.id); return 'Device work saved' + (r.ids.length > 1 ? ' (' + r.ids.length + ' rows, one per limb)' : ''); });
+  },
+
+  editVisit: d => {
+    const v = S.visits.get(d.id);
+    openForm('Edit visit', who(v.NationalID) + '<br><span class="muted">Changes are kept in the change log. A new date moves its assessment and device work too.</span>', [
+      { n: 'VisitDate', l: 'Date', t: 'date', req: true, v: v.VisitDate },
+      { n: 'Branch', l: 'Branch', t: 'radio', list: 'Branch', v: v.Branch || '' },
+      { n: 'SessionTypes', l: 'What was done', t: 'chips', wide: true, list: () => uniqL(lists().SessionTypes.concat(P.asList(v.SessionTypes))), v: P.asList(v.SessionTypes) },
+      { n: 'MHPSSFormat', l: 'MHPSS format', t: 'radio', list: 'MHPSSFormat', v: v.MHPSSFormat || 'Individual', show: x => x.SessionTypes.includes('MHPSS session') },
+      { n: 'StaffNames', l: 'Staff', t: 'chips', wide: true, list: () => uniqL((S.cfg.staff || []).map(x => x.name).concat(P.asList(v.StaffNames))), v: P.asList(v.StaffNames) },
+      { n: 'Phase', l: 'Prosthesis type', t: 'radio', list: 'Phase', v: v.Phase || '' },
+      { n: 'Donor', l: 'Donor', t: 'select', list: () => uniqL(lists().Donor.concat(v.Donor ? [v.Donor] : [])), v: v.Donor || '' },
+      { n: 'VisitOutcome', l: 'Visit outcome', t: 'radio', wide: true, list: () => uniqL(lists().VisitOutcome.concat(v.VisitOutcome ? [v.VisitOutcome] : [])), v: v.VisitOutcome || '' },
+      { n: 'Notes', l: 'Notes', t: 'textarea', wide: true, v: v.Notes || '' }
+    ], x => { return saveEdit(P.updateVisit(S, d.id, x), 'Edit visit', v.NationalID + ' ' + d.id); });
+  },
+  editAssess: d => {
+    const a = S.assess.get(d.id);
+    const b = S.bens.get(a.NationalID);
+    const limbs = P.limbsOf(b);
+    const lv = l => ((a.LimbLevels || []).find(x => x.Limb === l.Limb) || {}).Level || '';
+    const staffOf = r => (S.cfg.staff || []).filter(x => x.role === r).map(x => x.name);
+    openForm('Edit assessment', who(a.NationalID) + ' · ' + esc(a.AssessDate) + '<br><span class="muted">Changes are kept in the change log.</span>', [
+      { n: 'AssessedBy', l: 'Assessed by', t: 'radio', wide: true, list: () => uniqL((S.cfg.staff || []).filter(x => x.role !== 'Physio' && x.role !== 'MHPSS').map(x => x.name).concat(a.AssessedBy ? [a.AssessedBy] : [])), v: a.AssessedBy || '' },
+      { n: 'Physio', l: 'Physio who saw them', t: 'radio', list: () => uniqL(staffOf('Physio').concat(a.Physio ? [a.Physio] : [])), v: a.Physio || '' },
+      { n: 'Diagnosis', l: 'Diagnosis (التشخيص)', t: 'textarea', wide: true, v: a.Diagnosis || '' },
+      { n: 'AssessOutcome', l: 'Assessment outcome', t: 'select', list: 'AssessOutcome', v: a.AssessOutcome || '' },
+      { n: 'Action', l: 'Action (decision)', t: 'select', list: 'AssessAction', req: true, v: a.Action || '' },
+      { n: 'SurgerySinceLast', l: 'Surgery since last assessment?', t: 'radio', list: 'YesNo', v: a.SurgerySinceLast || '' },
+      { n: 'SurgeryType', l: 'Surgery type', t: 'select', list: 'SurgeryType', v: a.SurgeryType || '', show: x => x.SurgerySinceLast === 'Yes' },
+      { n: 'SurgeryDate', l: 'Surgery date', t: 'date', v: a.SurgeryDate || '', show: x => x.SurgerySinceLast === 'Yes' },
+      { n: 'SurgeryLimbs', l: 'Which limb had the surgery?', t: 'chips', wide: true, list: limbs.map(l => l.Limb), v: P.asList(a.SurgeryLimbs), show: x => x.SurgerySinceLast === 'Yes' && limbs.length > 1 },
+      ...limbs.map((l, i) => ({ n: 'al' + i, l: l.Limb + ' · level', t: 'select', list: () => P.levelList(S, l.Limb), v: lv(l) })),
+      { n: 'Notes', l: 'Notes', t: 'textarea', wide: true, v: a.Notes || '' }
+    ], x => { x.LimbLevels = limbs.map((l, i) => ({ Limb: l.Limb, Level: x['al' + i] || '' })); return saveEdit(P.updateAssessment(S, d.id, x), 'Edit assessment', a.NationalID + ' ' + d.id); });
+  },
+  editPastAppt: d => {
+    const ap = S.appts.get(d.id);
+    openForm('Edit appointment', who(ap.NationalID) + ' · ' + esc(ap.ApptDate) + ' · ' + esc(ap.Status) + '<br><span class="muted">A past appointment keeps its date. Book a new one for a new date.</span>', [
+      { n: 'Purpose', l: 'Purpose', t: 'radio', wide: true, list: () => uniqL(lists().ApptPurpose.concat([ap.Purpose])), v: ap.Purpose },
+      { n: 'ApptSlot', l: 'Time', t: 'radio', list: 'ApptSlot', v: ap.ApptSlot || '' },
+      { n: 'Status', l: 'Status', t: 'radio', list: ['No-show', 'Cancelled'], v: ap.Status, show: () => ['No-show', 'Cancelled'].includes(ap.Status) },
+      { n: 'Notes', l: 'Notes', t: 'textarea', wide: true, v: ap.Notes || '' }
+    ], x => saveEdit(P.updatePastAppointment(S, d.id, x), 'Edit appointment', ap.NationalID + ' ' + d.id));
+  },
+  editDoc: d => {
+    const r = S.docs.get(d.id);
+    openForm('Edit document', who(r.NationalID), [
+      { n: 'DocType', l: 'Type', t: 'radio', list: 'DocType', req: true, v: r.DocType },
+      { n: 'DocDate', l: 'Date', t: 'date', v: r.DocDate },
+      { n: 'FileName', l: 'Name', v: r.FileName || '' },
+      { n: 'FileURL', l: 'Link', req: true, wide: true, v: r.FileURL || '' },
+      { n: 'Notes', l: 'Notes', t: 'textarea', wide: true, v: r.Notes || '' }
+    ], x => saveEdit(P.updateDocument(S, d.id, x), 'Edit document', r.NationalID + ' ' + d.id));
+  },
+  editClosure: d => {
+    const r = S.closures.get(d.id);
+    openForm('Edit discharge', who(r.NationalID), [
+      { n: 'ClosureDate', l: 'Date', t: 'date', req: true, v: r.ClosureDate },
+      { n: 'Reason', l: 'Reason', t: 'radio', list: 'ClosureReason', req: true, wide: true, v: r.Reason },
+      { n: 'Notes', l: 'Notes', t: 'textarea', wide: true, v: r.Notes || '' }
+    ], x => saveEdit(P.updateClosure(S, d.id, x), 'Edit discharge', r.NationalID + ' ' + d.id));
+  },
+  editWork: d => {
+    const w = S.work.get(d.id);
+    const bv = P.benView(S, w.NationalID);
+    openForm('Edit device work', who(w.NationalID) + `<br><span class="muted">One row = one limb. Changes are kept in the change log.</span>`, [
+      { n: 'WorkDate', l: 'Date', t: 'date', req: true, v: w.WorkDate },
+      { n: 'WorkType', l: 'Work type', t: 'radio', list: () => uniqL(lists().WorkType.concat([w.WorkType])), req: true, wide: true, v: w.WorkType },
+      { n: 'Limb', l: 'For which limb', t: 'radio', list: () => uniqL(bv.limbs.map(l => l.Limb).concat(w.Limb ? [w.Limb] : [])), wide: true, v: w.Limb || '', show: () => bv.limbs.length > 0 || !!w.Limb },
+      { n: 'Phase', l: 'Prosthesis type', t: 'radio', list: 'Phase', v: w.Phase || '', show: v => !P.phaseOfType(v.WorkType) },
+      { n: 'DoneBy', l: 'Done by (technician)', t: 'radio', list: () => uniqL(techList().concat(w.DoneBy ? [w.DoneBy] : [])), wide: true, v: w.DoneBy || '' },
+      { n: 'Received', l: 'What the beneficiary received', t: 'textarea', wide: true, v: w.Received || '' },
+      { n: 'Components', l: 'Components used (optional)', t: 'chips', list: 'Components', wide: true, v: P.asList(w.Components), show: v => !P.isMaintType(v.WorkType) },
+      { n: 'DeviceSource', l: 'Device source', t: 'radio', list: 'DeviceSource', v: w.DeviceSource || 'HI' },
+      { n: 'Branch', l: 'Branch', t: 'radio', list: 'Branch', v: w.Branch || '' },
+      { n: 'Donor', l: 'Donor', t: 'select', list: () => uniqL(lists().Donor.concat(w.Donor ? [w.Donor] : [])), v: w.Donor || '' },
+      { n: 'Item', l: 'Item / details', v: w.Item || '' },
+      { n: 'CertificateArchived', l: 'Certificate archived', t: 'check', v: w.CertificateArchived === true },
+      { n: 'Notes', l: 'Notes', t: 'textarea', wide: true, v: w.Notes || '' }
+    ], v => {
+      if (P.isMaintType(v.WorkType)) v.Components = [];
+      return saveEdit(P.updateDeviceWork(S, d.id, v), 'Edit device work', w.NationalID + ' ' + d.id);
+    });
   },
 
   ref: d => openForm('New referral', who(d.id) + '<br><span class="muted">Saved as Pending. Set the outcome later in Referrals.</span>', [
