@@ -942,7 +942,16 @@ async function downloadXlsx(sheets, name) {
 /* ───────────── Offline app (service worker) ───────────── */
 function registerSW() {
   if (!('serviceWorker' in navigator)) return;
+  // when the new version takes over, reload once to show it
+  let reloading = false;
+  navigator.serviceWorker.addEventListener('controllerchange', () => { if (!reloading) { reloading = true; location.reload(); } });
   navigator.serviceWorker.register('sw.js').then(reg => {
+    registerSW.reg = reg;
+    if (reg.waiting && navigator.serviceWorker.controller) $('#update').hidden = false;
+    // look for a new version when the app comes back to the screen, and every 30 minutes
+    const check = () => reg.update().catch(() => {});
+    document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') check(); });
+    setInterval(check, 30 * 60 * 1000);
     reg.addEventListener('updatefound', () => {
       const w = reg.installing;
       w && w.addEventListener('statechange', () => {
@@ -951,6 +960,10 @@ function registerSW() {
     });
   }).catch(() => {});
 }
-ACT.reload = () => location.reload();
+ACT.reload = () => {
+  const w = registerSW.reg && registerSW.reg.waiting;
+  if (w) { w.postMessage('skipWaiting'); setTimeout(() => location.reload(), 3000); } // reload comes from controllerchange; 3 s fallback
+  else location.reload();
+};
 
 boot();
