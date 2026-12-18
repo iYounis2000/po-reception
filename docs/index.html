@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<meta name="theme-color" content="#0f5c4d">
+<meta name="theme-color" content="#0077c8">
 <title>P&amp;O Reception</title>
 <link rel="manifest" href="manifest.webmanifest">
 <link rel="icon" href="icon.svg" type="image/svg+xml">
@@ -12,11 +12,12 @@
 </head>
 <body>
 <header id="topbar" hidden>
-  <div class="brand">P&amp;O Reception <small id="ver"></small></div>
+  <div class="brand"><img class="hilogo" src="hi-logo-white.svg" alt="HI" onerror="this.remove()"> P&amp;O Reception <small id="ver"></small></div>
   <nav id="nav" aria-label="Main">
     <a href="#" data-act="nav" data-view="today">Today</a>
     <a href="#" data-act="nav" data-view="people">People</a>
     <a href="#" data-act="nav" data-view="followup">Follow-up <span id="fuCount" class="badge" hidden></span></a>
+    <a href="#" data-act="nav" data-view="records">Records</a>
     <a href="#" data-act="nav" data-view="reports">Reports</a>
   </nav>
   <span class="grow"></span>
@@ -33,7 +34,7 @@
 <main>
   <div id="setup" class="center" hidden><h1>P&amp;O Reception</h1><p>Setup is not finished: the Firebase settings are missing in <b>config.js</b>.</p><p>Follow the setup steps you received.</p></div>
   <div id="loading" class="center" hidden><h1>P&amp;O Reception</h1><p class="muted">Opening…</p></div>
-  <div id="login" class="center" hidden><h1>P&amp;O Reception</h1><p>Sign in with the Google account that was added to the app.</p>
+  <div id="login" class="center" hidden><img class="hilogo big" src="hi-logo-blue.svg" alt="HI" onerror="this.remove()"><h1>P&amp;O Reception</h1><p>Sign in with the Google account that was added to the app.</p>
     <button class="primary big" data-act="login">Sign in with Google</button>
     <p class="muted small">You need internet the first time. After that the app also works offline on this device.</p></div>
   <div id="denied" class="center" hidden><h1>Not allowed</h1><p><b id="deniedEmail"></b> is not on the list of users.</p>
@@ -41,6 +42,7 @@
     <p class="muted small">This page checks again every 20 seconds.</p><button class="primary" data-act="reload">Try again</button> <button data-act="logout">Sign out / use another account</button></div>
   <div id="app" hidden><div id="main"></div></div>
 </main>
+<footer class="foot">Developed by Younis, P&amp;O Team</footer>
 
 <dialog id="dlg">
   <form method="dialog">

@@ -4,7 +4,7 @@
   "description": "",
   "main": "index.js",
   "scripts": {
-    "test": "node test/logic.test.mjs && node test/limbs.test.mjs",
+    "test": "node test/logic.test.mjs && node test/limbs.test.mjs && node test/v43.test.mjs",
     "build": "node build.mjs",
     "demo": "node build-demo.mjs"
   },
