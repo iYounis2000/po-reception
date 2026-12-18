@@ -14,6 +14,8 @@
   "dependencies": {
     "esbuild": "^0.28.2",
     "firebase": "^12.19.0",
+    "html2canvas-pro": "^2.6.8",
+    "jspdf": "^4.2.1",
     "write-excel-file": "^4.1.17"
   },
   "devDependencies": {

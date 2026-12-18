@@ -416,11 +416,11 @@ function dashView() {
   st.dash = d;
   const rng = (l, a, b) => `<button data-act="dashRange" data-from="${a}" data-to="${b}"${f.from === a && f.to === b ? ' class="on"' : ''}>${l}</button>`;
   const tile = (n, l) => `<div class="card"><b>${n}</b><span>${esc(l)}</span></div>`;
-  return `<div class="dash"><div class="row between head"><div><h2>Dashboard · ${esc(branchName())}</h2><p class="muted">${esc(d.from)} to ${esc(d.to)} · totals only, no names or IDs</p></div>
+  return `<div class="dash"><div class="row between head pdfblock"><div><h2>Dashboard · ${esc(branchName())}</h2><p class="muted">${esc(d.from)} to ${esc(d.to)} · totals only, no names or IDs</p></div>
     <div class="row noprint"><button data-act="dashPdf" class="primary">Download PDF</button><button data-act="dashXl">Excel</button></div></div>
     <div class="row wrap noprint frow" data-f="df">${rng('This month', m0, t)}${rng('Last month', pm.slice(0, 8) + '01', pm)}${rng('This year', t.slice(0, 5) + '01-01', t)}
       <label>From<input type="date" data-k="from" value="${esc(f.from)}"></label><label>To<input type="date" data-k="to" value="${esc(f.to)}"></label>${branchSel(st.branch)}</div>
-    <div class="cards tiles">${d.tiles.map(x => tile(x[1], x[0])).join('')}</div>
+    <div class="cards tiles pdfblock">${d.tiles.map(x => tile(x[1], x[0])).join('')}</div>
     <div class="dgrid">
       <section class="wide2"><h3>Visits per month</h3><p class="muted small">Last 12 months up to ${esc(monthName(d.to.slice(0, 7)))}.</p>${cols(d.perMonth)}</section>
       <section><h3>Device work: donations and prostheses</h3>${bars(d.workTypes, { two: ['Donations', 'Prostheses'] })}<p class="muted small">A bilateral fitting (two limbs, same day) = 1 donation, 2 prostheses.</p></section>
@@ -623,7 +623,38 @@ const ACT = {
     [['Records', st.workRows.length], ['Donations (one per person per date)', P.donations(st.workRows)], ['Prostheses (one per limb)', P.prostheses(st.workRows)]]),
   xlCalls: () => { const day = st.callDay || P.addDays(P.today(), 1); xlList('Calls ' + day, P.callsFor(S, day).filter(a => !st.branch || a.Branch === st.branch).map(a => ({ Branch: a.Branch, Time: a.ApptSlot, FullName: a.FullName, Phone: a.Phone, Phone2: a.Phone2, Purpose: a.Purpose, Called: a.CalledAt ? 'Yes' : '' }))); },
   dashRange: d => { st.df = { from: d.from, to: d.to }; render(); },
-  dashPdf: () => { const t = document.title; document.title = 'P&O dashboard ' + st.dash.from + ' to ' + st.dash.to + (st.branch ? ' ' + st.branch : ''); window.print(); setTimeout(() => { document.title = t; }, 1000); },
+  /* A real PDF file (window.print does nothing in an installed app on phones). Pages break between charts. */
+  dashPdf: async () => {
+    toast('Making the PDF…');
+    const [{ default: html2canvas }, { jsPDF }] = await Promise.all([import('html2canvas-pro'), import('jspdf')]);
+    const el = document.querySelector('.dash');
+    el.classList.add('pdfmode');
+    let canvas, cuts;
+    try {
+      await new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)));
+      const top = el.getBoundingClientRect().top;
+      // places where a page may end: under each block
+      cuts = [...el.querySelectorAll('.pdfblock, .dgrid > section')].map(x => x.getBoundingClientRect().bottom - top + 6);
+      canvas = await html2canvas(el, { scale: 2, backgroundColor: '#ffffff', logging: false });
+    } finally { el.classList.remove('pdfmode'); }
+    const pdf = new jsPDF({ unit: 'mm', format: 'a4' });
+    const W = 190, H = 277, k = canvas.width / el.scrollWidth; // canvas px per css px
+    const pagePx = Math.floor(H / W * canvas.width);
+    const ends = uniqL(cuts.map(c => Math.round(c * k)).filter(c => c > 0 && c <= canvas.height)).sort((a, b) => a - b).concat(canvas.height);
+    let y = 0, first = true;
+    while (y < canvas.height - 4) {
+      let end = Math.max(...ends.filter(c => c > y && c - y <= pagePx), 0);
+      if (!end) end = Math.min(y + pagePx, canvas.height); // one block taller than a page
+      const part = document.createElement('canvas'); part.width = canvas.width; part.height = end - y;
+      part.getContext('2d').drawImage(canvas, 0, y, canvas.width, end - y, 0, 0, canvas.width, end - y);
+      if (!first) pdf.addPage();
+      pdf.addImage(part.toDataURL('image/jpeg', 0.92), 'JPEG', 10, 10, W, (end - y) * W / canvas.width);
+      first = false; y = end;
+    }
+    const d = st.dash;
+    pdf.save('P&O dashboard ' + d.from + ' to ' + d.to + (st.branch ? ' ' + st.branch : '') + '.pdf');
+    toast('PDF downloaded');
+  },
   dashXl: async () => {
     const d = st.dash, R = [[{ value: 'P&O dashboard ' + d.from + ' to ' + d.to + (st.branch ? ' · ' + st.branch : ''), fontWeight: 'bold' }]];
     const part = (title, rows, heads) => { R.push([]); R.push([{ value: title, fontWeight: 'bold' }]); if (heads) R.push(heads.map(h => ({ value: h, fontWeight: 'bold' }))); rows.forEach(r => R.push(r.map((x, i) => i ? { value: Number(x) || 0, type: Number } : { value: String(x) }))); };
