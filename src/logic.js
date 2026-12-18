@@ -7,7 +7,7 @@
  *        · calculated fields are never typed.
  */
 
-export const APP_VERSION = '4.3.2';
+export const APP_VERSION = '4.3.3';
 export const TZ = 'Asia/Gaza';
 
 /* ───────────── Collections (one per table) ───────────── */
@@ -615,6 +615,119 @@ export function addDeviceWork(S, w) {
   return { writes, result: ids[0], ids };
 }
 
+/** Edit one device work row (one limb). Phase comes from the type; limb level and age are worked out again for the date. */
+export function updateDeviceWork(S, workId, w) {
+  const r = S.work.get(workId) || err('Device work not found.');
+  if (!isLive(r)) err('This device work is voided.');
+  const b = requireBen(S, r.NationalID);
+  if (!w.WorkType) err('Choose the work type.');
+  checkList(S, 'WorkType', w.WorkType, 'Work type'); checkList(S, 'DeviceSource', w.DeviceSource, 'Device source');
+  checkList(S, 'Donor', w.Donor); checkList(S, 'Branch', w.Branch); checkList(S, 'Phase', w.Phase, 'Prosthesis type'); checkList(S, 'Staff', w.DoneBy, 'Done by');
+  const comps = asList(w.Components); checkList(S, 'Components', comps, 'Component');
+  const date = ymd(w.WorkDate || r.WorkDate);
+  if (!isYmd(date)) err('Date is not valid.');
+  if (date > today()) err('Device work cannot be in the future.');
+  const limbsNow = limbsOn(S, b, date);
+  const limb = String(w.Limb || '').trim();
+  if (limb && !limbsNow.some(l => l.Limb === limb)) err(limb + ' is not one of this person\'s limbs.');
+  if (!limb && limbsNow.length && limbWork(w.WorkType)) err(w.WorkType + ': choose which limb it is for.');
+  if (limb && limb !== r.Limb && rows(S, 'work').some(x => x.WorkID !== workId && isLive(x) && x.NationalID === r.NationalID && x.WorkDate === date && x.WorkType === w.WorkType && x.Limb === limb))
+    err('There is already ' + w.WorkType + ' for ' + limb + ' on ' + date + '.');
+  const ln = limbsNow.find(l => l.Limb === limb);
+  const phase = phaseOfType(w.WorkType) || w.Phase || '';
+  const nr = Object.assign({}, r, {
+    WorkDate: date, Branch: w.Branch || r.Branch, Donor: w.Donor || r.Donor, WorkType: w.WorkType, Phase: phase, DoneBy: w.DoneBy || '',
+    Received: String(w.Received || '').trim(), Limb: limb, LimbLevel: ln ? (ln.LevelNow || '') : '', DeviceSource: w.DeviceSource || r.DeviceSource || 'HI',
+    Components: w.WorkType === 'Maintenance' ? '' : comps.join(', '), Item: w.Item || '', CertificateArchived: w.CertificateArchived === true,
+    Notes: w.Notes || '', UpdatedAt: nowIso()
+  }, demo(S, b, date));
+  const changed = Object.keys(nr).filter(k => k !== 'UpdatedAt' && String(nr[k] ?? '') !== String(r[k] ?? '')).map(k => k + ': ' + (r[k] ?? '') + ' → ' + nr[k]);
+  return { writes: [[COLL.work, workId, nr]], result: changed };
+}
+
+/* ── Edit any record on the person's page. Each returns { writes, result: [list of 'Field: old → new'] } (the list goes to the change log). ── */
+const diff = (a, b) => Object.keys(b).filter(k => !['UpdatedAt', 'LimbLevels'].includes(k) && JSON.stringify(b[k] ?? '') !== JSON.stringify(a[k] ?? '')).map(k => k + ': ' + (a[k] ?? '') + ' → ' + (b[k] ?? ''));
+function liveRow(S, k, id) { const r = S[k].get(id) || err(EVENTS[k].label + ' not found.'); if (!isLive(r)) err('This ' + EVENTS[k].label.toLowerCase() + ' is voided.'); return r; }
+function pastDate(v, label) { const d = ymd(v); if (!isYmd(d) || !realDate(d)) err(label + ': date is not valid.'); if (d > today()) err(label + ' cannot be in the future.'); return d; }
+
+/** Visit: date, branch, what was done, staff, MHPSS format, donor, prosthesis type, outcome, notes. A new date moves its assessment and device work too. */
+export function updateVisit(S, id, d) {
+  const v = liveRow(S, 'visits', id);
+  const b = requireBen(S, v.NationalID);
+  const date = pastDate(d.VisitDate || v.VisitDate, 'Visit');
+  if (date !== v.VisitDate && rows(S, 'visits').some(x => x.VisitID !== id && isLive(x) && x.NationalID === v.NationalID && x.VisitDate === date)) err(b.FullName + ' already has a visit on ' + date + '.');
+  const types = uniq(asList(d.SessionTypes)); checkList(S, 'SessionTypes', types, 'Session type');
+  const names = uniq(asList(d.StaffNames)); checkList(S, 'Staff', names, 'Staff');
+  checkList(S, 'Branch', d.Branch); checkList(S, 'Donor', d.Donor); checkList(S, 'Phase', d.Phase, 'Prosthesis type'); checkList(S, 'VisitOutcome', d.VisitOutcome, 'Visit outcome');
+  const roleOf = staffRole(S);
+  const hasWork = rows(S, 'work').some(w => isLive(w) && w.LinkedVisitID === id);
+  if (!types.includes('Assessment') && rows(S, 'assess').some(a => isLive(a) && a.VisitID === id)) err('This visit has an assessment. Void the assessment first if Assessment was ticked by mistake.');
+  let fmt = '';
+  if (types.includes('MHPSS session')) { fmt = d.MHPSSFormat || v.MHPSSFormat || 'Individual'; checkList(S, 'MHPSSFormat', fmt, 'MHPSS format'); }
+  const nv = Object.assign({}, v, { VisitDate: date, Branch: d.Branch || v.Branch, SessionTypes: types.join(', '), StaffNames: names.join(', '),
+    StaffInvolved: uniq(names.map(n => roleOf[n]).filter(Boolean).concat(asList(d.StaffInvolved))).join(', '), MHPSSFormat: fmt,
+    Department: department(S, types) || (hasWork ? 'P&O' : ''), Donor: d.Donor || v.Donor, Phase: d.Phase || '', VisitOutcome: d.VisitOutcome || '', Notes: d.Notes || '', UpdatedAt: nowIso() }, demo(S, b, date));
+  if (nv.VisitOutcome && !v.VisitOutcome) nv.OutcomeAt = nowIso();
+  const writes = [[COLL.visits, id, nv]];
+  if (date !== v.VisitDate) {
+    rows(S, 'assess').filter(a => isLive(a) && a.VisitID === id).forEach(a => writes.push([COLL.assess, a.AssessID, Object.assign({}, a, { AssessDate: date })]));
+    rows(S, 'work').filter(w => isLive(w) && w.LinkedVisitID === id).forEach(w => writes.push([COLL.work, w.WorkID, Object.assign({}, w, { WorkDate: date }, demo(S, b, date))]));
+  }
+  return { writes, result: diff(v, nv) };
+}
+
+/** Assessment: who, physio, diagnosis, outcome, action, surgery, level of each limb, notes. */
+export function updateAssessment(S, id, a) {
+  const r = liveRow(S, 'assess', id);
+  const b = requireBen(S, r.NationalID);
+  if (!a.Action) err('Choose the Action (the decision after the assessment).');
+  checkList(S, 'AssessAction', a.Action, 'Action'); checkList(S, 'AssessOutcome', a.AssessOutcome, 'Outcome');
+  checkList(S, 'Staff', a.AssessedBy, 'Assessed by'); checkList(S, 'Staff', a.Physio, 'Physio'); checkList(S, 'SurgeryType', a.SurgeryType, 'Surgery type');
+  const mine = limbsOf(b).map(l => l.Limb);
+  const levels = (Array.isArray(a.LimbLevels) ? a.LimbLevels : []).filter(x => x && x.Level).map(x => {
+    if (!mine.includes(x.Limb)) err(x.Limb + ' is not one of this person\'s limbs.');
+    if (!levelList(S, x.Limb).includes(x.Level)) err(x.Limb + ': "' + x.Level + '" is not in the level list.');
+    return { Limb: x.Limb, Level: x.Level };
+  });
+  const sLimbs = asList(a.SurgeryLimbs);
+  if (a.SurgerySinceLast === 'Yes' && !a.SurgeryType) err('Surgery = Yes: choose the surgery type.');
+  const nr = Object.assign({}, r, { AssessedBy: a.AssessedBy || '', Physio: a.Physio || '', Diagnosis: String(a.Diagnosis || '').trim(), AssessOutcome: a.AssessOutcome || '',
+    Action: a.Action, SurgerySinceLast: a.SurgerySinceLast || '', SurgeryType: a.SurgerySinceLast === 'Yes' ? a.SurgeryType || '' : '', SurgeryDate: a.SurgerySinceLast === 'Yes' ? ymd(a.SurgeryDate || '') : '',
+    SurgeryLimbs: a.SurgerySinceLast === 'Yes' ? (sLimbs.length ? sLimbs : mine).join(', ') : '', LimbLevels: levels, CurrentAmputationLevel: limbText(levels), Notes: a.Notes || '', UpdatedAt: nowIso() });
+  return { writes: [[COLL.assess, id, nr]], result: diff(r, nr) };
+}
+
+/** Past appointment: purpose, time, notes, and No-show ↔ Cancelled. (An attended one is linked to its visit.) */
+export function updatePastAppointment(S, id, a) {
+  const ap = S.appts.get(id) || err('Appointment not found.');
+  if (ap.Status === 'Voided') err('This appointment is voided.');
+  checkList(S, 'ApptPurpose', a.Purpose, 'Purpose'); checkList(S, 'ApptSlot', a.ApptSlot, 'Time');
+  let status = ap.Status;
+  if (a.Status && a.Status !== ap.Status) {
+    if (!['No-show', 'Cancelled'].includes(ap.Status) || !['No-show', 'Cancelled'].includes(a.Status)) err('Only No-show and Cancelled can be swapped. Attended comes from the visit.');
+    status = a.Status;
+  }
+  const nr = Object.assign({}, ap, { Purpose: a.Purpose || ap.Purpose, ApptSlot: a.ApptSlot || '', Status: status, Notes: a.Notes || '', UpdatedAt: nowIso() });
+  return { writes: [[COLL.appts, id, nr]], result: diff(ap, nr) };
+}
+
+export function updateDocument(S, id, d) {
+  const r = liveRow(S, 'docs', id);
+  if (!d.DocType) err('Choose the document type.');
+  checkList(S, 'DocType', d.DocType, 'Document type');
+  if (!String(d.FileURL || '').trim()) err('Paste the link to the file.');
+  const nr = Object.assign({}, r, { DocType: d.DocType, DocDate: pastDate(d.DocDate || r.DocDate, 'Document'), FileName: d.FileName || '', FileURL: String(d.FileURL).trim(), Notes: d.Notes || '', UpdatedAt: nowIso() });
+  return { writes: [[COLL.docs, id, nr]], result: diff(r, nr) };
+}
+
+export function updateClosure(S, id, c) {
+  const r = liveRow(S, 'closures', id);
+  if (!c.Reason) err('Choose the discharge reason.');
+  checkList(S, 'ClosureReason', c.Reason, 'Reason');
+  const nr = Object.assign({}, r, { ClosureDate: pastDate(c.ClosureDate || r.ClosureDate, 'Discharge'), Reason: c.Reason, Notes: c.Notes || '', UpdatedAt: nowIso() });
+  return { writes: [[COLL.closures, id, nr]], result: diff(r, nr) };
+}
+
 /* ── Referrals, closures, documents ── */
 export function addReferral(S, r) {
   const b = requireBen(S, r.NationalID);
@@ -649,7 +762,7 @@ export function updateReferral(S, refId, d) {
   const out = d.Outcome || 'Pending';
   const nr = Object.assign({}, r, { RefDate: date, Direction: d.Direction, Organization: String(d.Organization).trim(), FocalPoint: d.FocalPoint || '',
     Reason: d.Reason || '', Outcome: out, OutcomeDate: out === 'Pending' ? '' : ymd(d.OutcomeDate || r.OutcomeDate || today()), InSurveyCTO: d.InSurveyCTO || '', Notes: d.Notes || '', UpdatedAt: nowIso() });
-  return { writes: [[COLL.refs, refId, nr]], result: true };
+  return { writes: [[COLL.refs, refId, nr]], result: diff(r, nr) };
 }
 /** All referrals with the person's name and branch, newest first. */
 export function referralList(S, f) {

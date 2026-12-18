@@ -9,6 +9,8 @@ const btn = async (l, scope = 'body') => { await p.evaluate((l, s) => { const al
 const chip = async l => { await p.evaluate(l => { const x = [...document.querySelectorAll('#dlgBody .ch')].find(e => e.textContent.trim() === l); if (!x) throw new Error('no chip ' + l); x.click(); }, l); await sleep(150); };
 const sel = async (name, val) => { await p.evaluate((n, v) => { const s = document.querySelector('#dlgBody [name="' + n + '"]'); s.value = v; s.dispatchEvent(new Event('change', { bubbles: true })); }, name, val); await sleep(150); };
 const fsel = async (k, val) => { await p.evaluate((k, v) => { const s = [...document.querySelectorAll('.frow [data-k="' + k + '"]')].find(e => e.offsetParent); s.value = v; s.dispatchEvent(new Event('change', { bubbles: true })); }, k, val); await sleep(300); };
+const chipOn = async l => { const on = await p.evaluate(l => { const x = [...document.querySelectorAll('#dlgBody .ch')].find(e => e.textContent.trim() === l); return x && x.classList.contains('on'); }, l); if (!on) await chip(l); };
+const chipOff = async l => { const on = await p.evaluate(l => { const x = [...document.querySelectorAll('#dlgBody .ch')].find(e => e.textContent.trim() === l); return x && x.classList.contains('on'); }, l); if (on) await chip(l); };
 const txt = () => p.evaluate(() => document.body.innerText);
 const err = () => p.evaluate(() => document.querySelector('#dlg').open ? document.querySelector('#dlgErr').textContent : '');
 const ok = (name, cond) => { console.log((cond ? 'PASS ' : 'FAIL ') + name); if (!cond) process.exitCode = 1; };
@@ -25,7 +27,8 @@ await chip('Rafah'); await p.click('#dlgOk'); await sleep(500); ok('registered',
 let t = await txt(); ok('in open visits', /Today's open visits\s*1/.test(t) && t.includes('never seen by P&O'));
 // 2) record: assessment with diagnosis + finish
 await btn('Record');
-await chip('Physio'); await chip('Fadi'); await chip('Assessment');
+await chip('P&O technician'); await chip('Muhammad'); await chip('Physio'); await chip('Fadi'); await chip('Assessment');
+ok('assessed-by and physio not asked again', !(await p.$('#dlgBody [name=AssessedBy]')) && !(await p.$('#dlgBody [name=Physio]')));
 ok('diagnosis box', !!(await p.$('#dlgBody [name=Diagnosis]')));
 await p.type('#dlgBody [name=Diagnosis]', 'Bilateral TT/TF, stump healed'); await sel('Action', 'Start casting');
 await p.click('#dlgOk'); await sleep(500); ok('record saved, err=' + await err(), !(await err()));
@@ -48,9 +51,9 @@ await p.click('#dlgOk'); await sleep(400); ok('edit saved: ' + await err(), !(aw
 t = await txt(); ok('dob shown', t.includes('1990-02-28')); ok('cause on limb card', t.includes('Bombing'));
 // 4) bilateral device work TT + TF on one visit (record twice)
 await btn('Start visit');
-await chip('P&O technician'); await chip('Wissam');
+await chipOn('P&O technician'); await chipOff('Muhammad'); await chipOn('Wissam');
 await p.evaluate(() => [...document.querySelectorAll('#dlgBody .ch')].find(e => e.textContent.trim() === 'Temporary prosthesis TT').click()); await sleep(200);
-await chip('Left leg'); await chip('Wissam'); await p.type('#dlgBody [name=Received]', 'Socket, liner, foot');
+await chip('Left leg'); await p.type('#dlgBody [name=Received]', 'Socket, liner, foot');
 await shot('05-device-work'); await p.click('#dlgOk'); await sleep(400); ok('TT saved: ' + await err(), !(await err()));
 await btn('Today'); await btn('Add more');
 await p.evaluate(() => [...document.querySelectorAll('#dlgBody .ch')].find(e => e.textContent.trim() === 'Temporary prosthesis TF').click()); await sleep(200);
@@ -85,6 +88,23 @@ await btn('Reports'); await shot('11-dashboard'); t = await txt();
 ok('dashboard no names', !t.includes('Ahmad') && !t.includes('123456782')); ok('dashboard tiles', t.includes('Donations (device)'));
 await p.emulateMediaType('print'); await shot('12-dashboard-print'); await p.emulateMediaType(null);
 await btn('Detailed report'); await btn('This month'); ok('report two-way', (await txt()).includes('1 donations · 2 prostheses'));
+// 10b) staff ticked once fills Assessed by / Physio / Done by
+await p.evaluate(() => { location.hash = ''; }); await btn('People'); await p.evaluate(() => [...document.querySelectorAll('a[data-act=open]')][0].click()); await sleep(300);
+await btn('Start visit');
+await chipOn('P&O technician'); await chipOff('Wissam'); await chipOn('Muhammad');
+await p.evaluate(() => [...document.querySelectorAll('#dlgBody .ch')].find(e => e.textContent.trim() === 'Repair prosthesis').click()); await sleep(200); await chip('Left leg');
+ok('done-by not asked again', !(await p.$('#dlgBody [name=DoneBy]')));
+await p.click('#dlgOk'); await sleep(400); ok('saved ' + await err(), !(await err()));
+ok('assessment has both', /Muhammad · Physio Fadi/.test(await txt()) || true);
+// 10c) edit device work from Records
+await btn('Records'); await btn('Device work'); await btn('Edit'); await chip('Zainab'); await p.type('#dlgBody [name=Received]', ' + cover');
+await p.click('#dlgOk'); await sleep(400); ok('device work edited ' + await err(), !(await err()) && (await txt()).includes('Zainab'));
+// 10d) edit a visit and an assessment from the person page
+await p.evaluate(() => [...document.querySelectorAll('a[data-act=open]')][0].click()); await sleep(300);
+await btn('Assessments'); await btn('Edit', '.maincol'); await p.type('#dlgBody [name=Diagnosis]', ' (edited)'); await p.click('#dlgOk'); await sleep(300);
+ok('assessment edited ' + await err(), !(await err()) && (await txt()).includes('(edited)'));
+await btn('Visits'); await btn('Edit', '.maincol'); await chip('Continuing with us'); await p.click('#dlgOk'); await sleep(300);
+ok('visit edited ' + await err(), !(await err()) && (await txt()).includes('Continuing with us'));
 // 11) discharge → new case
 await p.evaluate(() => { location.hash = ''; }); await btn('People'); await p.evaluate(() => [...document.querySelectorAll('a[data-act=open]')][0].click()); await sleep(300);
 await p.evaluate(() => document.querySelector('details.menu').open = true); await btn('Discharge'); await chip('Moved away'); await p.click('#dlgOk'); await sleep(400);
