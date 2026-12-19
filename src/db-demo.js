@@ -5,7 +5,7 @@ export const store = emptyStore();
 const KEY = 'po-demo-data';
 const listeners = new Set(); export const onChange = fn => listeners.add(fn);
 const changed = () => { persist(); setTimeout(() => listeners.forEach(fn => fn()), 0); };
-export const sync = { pending: 0, error: '', loaded: false, fromServer: true, loadMs: 0 };
+export const sync = { pending: 0, error: '', loaded: false, fromServer: true, cfgFromServer: true, fresh: new Proxy({}, { get: () => true }), loadMs: 0 };
 const syncL = new Set(); export const onSync = fn => { syncL.add(fn); fn(sync); };
 let me = null; let userFn = null;
 export function init() { return true; }
@@ -19,6 +19,7 @@ export async function start() {
   sync.loaded = true; changed(); syncL.forEach(f => f(sync));
 }
 export function stop() {}
+export function wipeLocal() { return Promise.resolve(); }
 export function save(writes) { const KEY_OF = Object.fromEntries(Object.entries(COLL).map(([k, c]) => [c, k])); writes.forEach(([c, id, d]) => store[KEY_OF[c]].set(id, Object.assign({}, d))); changed(); }
 export function saveConfig(c) { store.cfg = Object.assign({}, store.cfg, c); changed(); }
 export function saveAccess(emails) { store.cfg.emails = emails; changed(); return Promise.resolve(); }

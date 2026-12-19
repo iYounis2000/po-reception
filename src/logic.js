@@ -7,7 +7,7 @@
  *        · calculated fields are never typed.
  */
 
-export const APP_VERSION = '4.3.3';
+export const APP_VERSION = '4.3.4';
 export const TZ = 'Asia/Gaza';
 
 /* ───────────── Collections (one per table) ───────────── */
@@ -399,10 +399,15 @@ export function addVisit(S, v) {
   const date = ymd(v.VisitDate || today());
   if (date > today()) err('A visit cannot be in the future.');
   const same = rows(S, 'visits').find(r => isLive(r) && r.NationalID === b.NationalID && r.VisitDate === date);
+  // came without pressing Check in: that day's appointment is attended too (otherwise it later turns into a false No-show)
+  const appt = v.LinkedApptID ? null : openApptOn(S, b.NationalID, date);
+  const linkId = v.LinkedApptID || (appt ? appt.ApptID : '');
+  const attend = visitId => appt ? [[COLL.appts, appt.ApptID, Object.assign({}, appt, { Status: 'Attended', LinkedVisitID: visitId })]] : [];
   if (same) { // one visit per person per day
     const writes = [];
     let cur = same;
-    if (v.LinkedApptID && !same.LinkedApptID) { cur = Object.assign({}, same, { LinkedApptID: v.LinkedApptID }); writes.push([COLL.visits, same.VisitID, cur]); }
+    if (linkId && !same.LinkedApptID) { cur = Object.assign({}, same, { LinkedApptID: linkId }); writes.push([COLL.visits, same.VisitID, cur]); }
+    writes.push(...attend(same.VisitID));
     if (hasWork(v)) { const c = completeVisit(withRow(S, 'visits', cur), same.VisitID, v); writes.push(...c.writes); }
     return { writes, result: same.VisitID };
   }
@@ -413,11 +418,16 @@ export function addVisit(S, v) {
     VisitID: visitId, NationalID: b.NationalID, VisitDate: date, Branch: branch,
     Center: v.Center || setting(S, 'DefaultCenter'), Phase: v.Phase || '', Donor: v.Donor || setting(S, 'DefaultDonor'),
     SessionTypes: '', StaffInvolved: '', StaffNames: '', MHPSSFormat: '', Department: '',
-    LinkedApptID: v.LinkedApptID || '', Notes: v.Notes || '', Status: 'OK', CreatedAt: nowIso()
+    LinkedApptID: linkId, Notes: v.Notes || '', Status: 'OK', CreatedAt: nowIso()
   }, demo(S, b, date));
-  const writes = [[COLL.visits, visitId, row]];
+  const writes = [[COLL.visits, visitId, row]].concat(attend(visitId));
   if (hasWork(v)) writes.push(...completeVisit(withRow(S, 'visits', row), visitId, v).writes);
   return { writes, result: visitId };
+}
+/** The person's appointment on that day that is still open (Scheduled, or already marked No-show by mistake). */
+function openApptOn(S, id, date) {
+  return rows(S, 'appts').filter(a => a.NationalID === id && a.ApptDate === date && (a.Status === 'Scheduled' || a.Status === 'No-show'))
+    .sort((a, b) => String(a.ApptSlot).localeCompare(String(b.ApptSlot)))[0] || null;
 }
 function withRow(S, k, row) { const m = new Map(S[k]); m.set(row[EVENTS[k].id], row); return Object.assign({}, S, { [k]: m }); }
 const hasWork = d => asList(d.SessionTypes).length > 0 || !!(d.work && d.work.WorkType);
@@ -426,7 +436,9 @@ const hasWork = d => asList(d.SessionTypes).length > 0 || !!(d.work && d.work.Wo
 export function completeVisit(S, visitId, d) {
   const v = S.visits.get(visitId) || err('Visit not found.');
   if (!isLive(v)) err('This visit is voided.');
-  const types = uniq(asList(v.SessionTypes).concat(asList(d.SessionTypes)));
+  // "Assessment" stays ticked only while the visit has a live assessment (a voided one must not block Record)
+  const hasLiveA = rows(S, 'assess').some(a => isLive(a) && a.VisitID === visitId);
+  const types = uniq(asList(v.SessionTypes).filter(t => t !== 'Assessment' || hasLiveA).concat(asList(d.SessionTypes)));
   const work = d.work && d.work.WorkType ? d.work : null;
   const hadWork = rows(S, 'work').some(w => isLive(w) && w.LinkedVisitID === visitId);
   if (d.VisitOutcome) checkList(S, 'VisitOutcome', d.VisitOutcome, 'Visit outcome');
@@ -571,11 +583,19 @@ export function cancelAppointment(S, apptId, note) {
   return { writes: [[COLL.appts, apptId, Object.assign({}, ap, { Status: 'Cancelled', Notes: [ap.Notes, note].filter(Boolean).join(' | ') })]], result: true };
 }
 
-/** Scheduled appointments from earlier days → No-show. */
+/** Scheduled appointments from earlier days → No-show, unless the person had a visit that day (then → Attended, linked to it). */
 export function noShowWrites(S) {
   const t = today();
-  return rows(S, 'appts').filter(r => r.Status === 'Scheduled' && r.ApptDate < t)
-    .map(r => [COLL.appts, r.ApptID, Object.assign({}, r, { Status: 'No-show' })]);
+  const visitOn = {};
+  rows(S, 'visits').forEach(v => { if (isLive(v)) visitOn[v.NationalID + '|' + v.VisitDate] = v; });
+  const writes = [];
+  rows(S, 'appts').filter(r => r.Status === 'Scheduled' && r.ApptDate < t).forEach(r => {
+    const v = visitOn[r.NationalID + '|' + r.ApptDate];
+    if (!v) { writes.push([COLL.appts, r.ApptID, Object.assign({}, r, { Status: 'No-show' })]); return; }
+    writes.push([COLL.appts, r.ApptID, Object.assign({}, r, { Status: 'Attended', LinkedVisitID: v.VisitID })]);
+    if (!v.LinkedApptID) { const nv = Object.assign({}, v, { LinkedApptID: r.ApptID }); visitOn[r.NationalID + '|' + r.ApptDate] = nv; writes.push([COLL.visits, v.VisitID, nv]); }
+  });
+  return writes;
 }
 
 /* ── Device work ── */
@@ -824,6 +844,14 @@ export function voidRow(S, k, rowId, reason) {
     rows(S, 'work').filter(w => w.LinkedVisitID === rowId && isLive(w)).forEach(w => writes.push([COLL.work, w.WorkID, v(w)]));
     rows(S, 'appts').filter(a => a.LinkedVisitID === rowId && a.Status === 'Attended')
       .forEach(a => writes.push([COLL.appts, a.ApptID, Object.assign({}, a, { Status: a.ApptDate < today() ? 'No-show' : 'Scheduled', LinkedVisitID: '' })]));
+  }
+  if (k === 'assess' && r.VisitID) { // untick Assessment on its visit, so Record works again (and it can be ticked again if needed)
+    const vis = S.visits.get(r.VisitID);
+    if (isLive(vis) && asList(vis.SessionTypes).includes('Assessment') && !rows(S, 'assess').some(a => a.AssessID !== rowId && isLive(a) && a.VisitID === r.VisitID)) {
+      const types = asList(vis.SessionTypes).filter(t => t !== 'Assessment');
+      const hadWork = rows(S, 'work').some(w => isLive(w) && w.LinkedVisitID === r.VisitID);
+      writes.push([COLL.visits, vis.VisitID, Object.assign({}, vis, { SessionTypes: types.join(', '), Department: department(S, types) || (hadWork ? 'P&O' : '') })]);
+    }
   }
   if (k === 'appts') writes[0][2].Status = 'Voided';
   return { writes, result: true, label: ev.label };

@@ -8,9 +8,9 @@ import { getAuth, GoogleAuthProvider, signInWithPopup, signInWithCredential, onA
 import {
   initializeFirestore, persistentLocalCache, persistentMultipleTabManager, CACHE_SIZE_UNLIMITED,
   collection, query, where, onSnapshot, getDocsFromCache, getDocFromCache, doc, writeBatch, serverTimestamp, Timestamp,
-  connectFirestoreEmulator, setDoc, addDoc, waitForPendingWrites, disableNetwork, enableNetwork
+  connectFirestoreEmulator, setDoc, addDoc, waitForPendingWrites, disableNetwork, enableNetwork, terminate, clearIndexedDbPersistence
 } from 'firebase/firestore';
-import { COLL, emptyStore, defaultConfig } from './logic.js';
+import { COLL, emptyStore, defaultConfig, UserError } from './logic.js';
 
 const cfg = window.PO_FIREBASE_CONFIG;
 export const configured = !!(cfg && cfg.apiKey && !/PASTE/.test(cfg.apiKey));
@@ -21,18 +21,26 @@ export const onChange = fn => listeners.add(fn);
 let changeTimer = null;
 function changed() { clearTimeout(changeTimer); changeTimer = setTimeout(() => listeners.forEach(fn => fn()), 60); }
 
-export const sync = { pending: 0, error: '', loaded: false, fromServer: false };
+/* fresh[k]: collection k has been read from the server in this session (not only the copy on this device).
+   cfgFromServer: the settings document has been read from the server (or the server said there is none yet). */
+export const sync = { pending: 0, error: '', loaded: false, fromServer: false, cfgFromServer: false, fresh: {} };
 const syncListeners = new Set();
 export const onSync = fn => syncListeners.add(fn);
 const syncChanged = () => syncListeners.forEach(fn => fn(sync));
 
-export function init() {
+const WIPE = 'po.wipe';
+export let wipePending = false;
+export async function init() {
   if (!configured) return false;
   app = initializeApp(cfg);
   auth = getAuth(app);
   fs = initializeFirestore(app, {
     localCache: persistentLocalCache({ tabManager: persistentMultipleTabManager(), cacheSizeBytes: CACHE_SIZE_UNLIMITED })
   });
+  // the last sign-out or removal could not delete the saved data yet (another tab had it open): do it now, before anything is read
+  if (localStorage.getItem(WIPE)) {
+    try { await clearIndexedDbPersistence(fs); localStorage.removeItem(WIPE); } catch (e) { wipePending = true; }
+  }
   if (window.PO_EMULATOR) {
     connectAuthEmulator(auth, 'http://127.0.0.1:9099', { disableWarnings: true });
     connectFirestoreEmulator(fs, '127.0.0.1', 8080);
@@ -42,9 +50,33 @@ export function init() {
 }
 
 export const user = () => auth && auth.currentUser;
-export function watchUser(fn) { onAuthStateChanged(auth, fn); }
+let hadUser = false;
+export function watchUser(fn) {
+  onAuthStateChanged(auth, u => {
+    // signed out (here or in another tab): no patient data may stay on this device
+    if (!u && hadUser) { hadUser = false; wipeLocal().then(() => fn(null)); return; }
+    if (u) hadUser = true;
+    fn(u);
+  });
+}
 export function login() { return signInWithPopup(auth, new GoogleAuthProvider()); }
-export function logout() { return signOut(auth); }
+export async function logout() { localStorage.setItem(WIPE, '1'); await signOut(auth); }
+/** Delete every saved record from this device (memory and the browser database). Used on sign-out and when access is removed. */
+let wiping = false;
+export async function wipeLocal(reload = true) {
+  if (wiping) return;
+  wiping = true;
+  localStorage.setItem(WIPE, '1');
+  stop();
+  Object.keys(COLL).forEach(k => store[k].clear());
+  Object.assign(store, { cfg: defaultConfig() });
+  try {
+    await terminate(fs);
+    await clearIndexedDbPersistence(fs);
+    localStorage.removeItem(WIPE);
+  } catch (e) { wipePending = true; /* another tab still has it open: done on the next start (see init) */ }
+  if (reload) location.reload();
+}
 export const authForTest = () => auth;
 
 /* ── Loading: local copy first (instant, works offline), then only what changed on the server ── */
@@ -67,16 +99,16 @@ export async function start(onDenied) {
   // 2) live updates: only rows changed since the newest one we have (10 minutes overlap for safety)
   Object.entries(COLL).forEach(([k, c]) => {
     const since = Timestamp.fromMillis(Math.max(0, (store['_max_' + k] || 0) - 10 * 60 * 1000));
-    unsubs.push(onSnapshot(query(collection(fs, c), where('_u', '>=', since)), snap => {
+    unsubs.push(onSnapshot(query(collection(fs, c), where('_u', '>=', since)), { includeMetadataChanges: true }, snap => {
       let n = 0;
       snap.docChanges().forEach(ch => { if (ch.type !== 'removed') { store[k].set(ch.doc.id, strip(ch.doc.data())); n++; } });
-      if (!snap.metadata.fromCache) { sync.fromServer = true; syncChanged(); }
+      if (!snap.metadata.fromCache && !sync.fresh[k]) { sync.fromServer = true; sync.fresh[k] = true; syncChanged(); n++; }
       if (n) changed();
     }, e => handleErr(e, onDenied)));
   });
   unsubs.push(onSnapshot(doc(fs, 'config', 'main'), { includeMetadataChanges: true }, d => {
-    if (!d.metadata.fromCache && !sync.fromServer) { sync.fromServer = true; syncChanged(); }
     if (d.exists() && !d.metadata.hasPendingWrites) { applyConfig(d.data()); changed(); }
+    if (!d.metadata.fromCache && !sync.cfgFromServer) { sync.fromServer = true; sync.cfgFromServer = true; syncChanged(); changed(); }
   }, e => handleErr(e, onDenied)));
   track(waitForPendingWrites(fs)); // saves made offline before the app was closed
 }
@@ -127,6 +159,8 @@ function track(p) {
 }
 
 export function saveConfig(c) {
+  // a new device must never save its built-in defaults over the real settings before they have arrived
+  if (!sync.cfgFromServer) throw new UserError('Settings have not loaded from the server yet. Connect to the internet, wait for "Online", then save again.');
   store.cfg = Object.assign({}, store.cfg, c);
   changed();
   track(setDoc(doc(fs, 'config', 'main'), Object.assign(JSON.parse(JSON.stringify({ lists: store.cfg.lists, deptMap: store.cfg.deptMap, staff: store.cfg.staff, settings: store.cfg.settings })), { _u: serverTimestamp() }), { merge: true }));
