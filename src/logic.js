@@ -7,7 +7,7 @@
  *        · calculated fields are never typed.
  */
 
-export const APP_VERSION = '4.3.3';
+export const APP_VERSION = '4.3.4';
 export const TZ = 'Asia/Gaza';
 
 /* ───────────── Collections (one per table) ───────────── */
@@ -394,13 +394,19 @@ export function updateBen(S, id, changes) {
 }
 
 /* ── Visits & assessments ── */
+/** The person's appointment that day: still Scheduled, or else marked No-show by mistake. */
+const apptOn = (S, id, day) => ['Scheduled', 'No-show'].map(s => rows(S, 'appts').find(a => a.Status === s && a.NationalID === id && a.ApptDate === day)).find(Boolean);
+const attended = (ap, visitId) => [COLL.appts, ap.ApptID, Object.assign({}, ap, { Status: 'Attended', LinkedVisitID: visitId })];
+/** A visit on the day of a scheduled appointment is that appointment, also when it was opened with "New visit" and not "Check in". */
 export function addVisit(S, v) {
   const b = requireBen(S, v.NationalID);
   const date = ymd(v.VisitDate || today());
   if (date > today()) err('A visit cannot be in the future.');
   const same = rows(S, 'visits').find(r => isLive(r) && r.NationalID === b.NationalID && r.VisitDate === date);
+  const ap = v.LinkedApptID || (same && same.LinkedApptID) ? null : apptOn(S, b.NationalID, date);
+  if (ap) v = Object.assign({}, v, { LinkedApptID: ap.ApptID, Phase: v.Phase || (L(S).Phase.includes(ap.Phase) ? ap.Phase : '') });
   if (same) { // one visit per person per day
-    const writes = [];
+    const writes = ap ? [attended(ap, same.VisitID)] : [];
     let cur = same;
     if (v.LinkedApptID && !same.LinkedApptID) { cur = Object.assign({}, same, { LinkedApptID: v.LinkedApptID }); writes.push([COLL.visits, same.VisitID, cur]); }
     if (hasWork(v)) { const c = completeVisit(withRow(S, 'visits', cur), same.VisitID, v); writes.push(...c.writes); }
@@ -416,6 +422,7 @@ export function addVisit(S, v) {
     LinkedApptID: v.LinkedApptID || '', Notes: v.Notes || '', Status: 'OK', CreatedAt: nowIso()
   }, demo(S, b, date));
   const writes = [[COLL.visits, visitId, row]];
+  if (ap) writes.push(attended(ap, visitId));
   if (hasWork(v)) writes.push(...completeVisit(withRow(S, 'visits', row), visitId, v).writes);
   return { writes, result: visitId };
 }
@@ -426,7 +433,9 @@ const hasWork = d => asList(d.SessionTypes).length > 0 || !!(d.work && d.work.Wo
 export function completeVisit(S, visitId, d) {
   const v = S.visits.get(visitId) || err('Visit not found.');
   if (!isLive(v)) err('This visit is voided.');
-  const types = uniq(asList(v.SessionTypes).concat(asList(d.SessionTypes)));
+  // "Assessment" stays ticked only while the visit has a live assessment
+  const hasLiveA = rows(S, 'assess').some(a => isLive(a) && a.VisitID === visitId);
+  const types = uniq(asList(v.SessionTypes).filter(t => t !== 'Assessment' || hasLiveA).concat(asList(d.SessionTypes)));
   const work = d.work && d.work.WorkType ? d.work : null;
   const hadWork = rows(S, 'work').some(w => isLive(w) && w.LinkedVisitID === visitId);
   if (d.VisitOutcome) checkList(S, 'VisitOutcome', d.VisitOutcome, 'Visit outcome');
@@ -533,7 +542,7 @@ export function arrived(S, apptId) {
   if (ap.Status !== 'Scheduled') err('This appointment is already ' + ap.Status + '.');
   if (ap.ApptDate !== today()) err('Same-day rule: this appointment is for ' + ap.ApptDate + '. Record a session without appointment instead.');
   const v = addVisit(S, { NationalID: ap.NationalID, Branch: ap.Branch, Phase: ap.Phase, LinkedApptID: apptId });
-  return { writes: v.writes.concat([[COLL.appts, apptId, Object.assign({}, ap, { Status: 'Attended', LinkedVisitID: v.result })]]), result: v.result };
+  return { writes: v.writes.concat([attended(ap, v.result)]), result: v.result };
 }
 
 /** Change a scheduled appointment (date, time, purpose, branch, prosthesis type, notes). */
@@ -571,11 +580,15 @@ export function cancelAppointment(S, apptId, note) {
   return { writes: [[COLL.appts, apptId, Object.assign({}, ap, { Status: 'Cancelled', Notes: [ap.Notes, note].filter(Boolean).join(' | ') })]], result: true };
 }
 
-/** Scheduled appointments from earlier days → No-show. */
+/** Scheduled appointments from earlier days → No-show, or Attended when the person did have a visit that day.
+ *  Call it only with up-to-date data: each write replaces the whole row. */
 export function noShowWrites(S) {
   const t = today();
-  return rows(S, 'appts').filter(r => r.Status === 'Scheduled' && r.ApptDate < t)
-    .map(r => [COLL.appts, r.ApptID, Object.assign({}, r, { Status: 'No-show' })]);
+  return rows(S, 'appts').filter(r => r.Status === 'Scheduled' && r.ApptDate < t).flatMap(r => {
+    const v = rows(S, 'visits').find(x => isLive(x) && !x.LinkedApptID && x.NationalID === r.NationalID && x.VisitDate === r.ApptDate);
+    return v ? [[COLL.visits, v.VisitID, Object.assign({}, v, { LinkedApptID: r.ApptID })], attended(r, v.VisitID)]
+      : [[COLL.appts, r.ApptID, Object.assign({}, r, { Status: 'No-show' })]];
+  });
 }
 
 /* ── Device work ── */
@@ -824,6 +837,14 @@ export function voidRow(S, k, rowId, reason) {
     rows(S, 'work').filter(w => w.LinkedVisitID === rowId && isLive(w)).forEach(w => writes.push([COLL.work, w.WorkID, v(w)]));
     rows(S, 'appts').filter(a => a.LinkedVisitID === rowId && a.Status === 'Attended')
       .forEach(a => writes.push([COLL.appts, a.ApptID, Object.assign({}, a, { Status: a.ApptDate < today() ? 'No-show' : 'Scheduled', LinkedVisitID: '' })]));
+  }
+  if (k === 'assess') { // untick Assessment on its visit, so session totals are right and it can be ticked again
+    const vis = S.visits.get(r.VisitID);
+    if (isLive(vis) && asList(vis.SessionTypes).includes('Assessment') && !rows(S, 'assess').some(a => a.AssessID !== rowId && isLive(a) && a.VisitID === r.VisitID)) {
+      const types = asList(vis.SessionTypes).filter(t => t !== 'Assessment');
+      const hadWork = rows(S, 'work').some(w => isLive(w) && w.LinkedVisitID === r.VisitID);
+      writes.push([COLL.visits, vis.VisitID, Object.assign({}, vis, { SessionTypes: types.join(', '), Department: department(S, types) || (hadWork ? 'P&O' : '') })]);
+    }
   }
   if (k === 'appts') writes[0][2].Status = 'Voided';
   return { writes, result: true, label: ev.label };

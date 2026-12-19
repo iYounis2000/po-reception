@@ -19,6 +19,10 @@ export async function start() {
   sync.loaded = true; changed(); syncL.forEach(f => f(sync));
 }
 export function stop() {}
+export const isFresh = () => true;
+export const access = Promise.resolve();
+export async function finishWipe() {}
+export async function dropLocalCopy() {}
 export function save(writes) { const KEY_OF = Object.fromEntries(Object.entries(COLL).map(([k, c]) => [c, k])); writes.forEach(([c, id, d]) => store[KEY_OF[c]].set(id, Object.assign({}, d))); changed(); }
 export function saveConfig(c) { store.cfg = Object.assign({}, store.cfg, c); changed(); }
 export function saveAccess(emails) { store.cfg.emails = emails; changed(); return Promise.resolve(); }

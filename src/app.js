@@ -10,14 +10,21 @@ const st = { view: 'today', benId: null, q: '', branch: localStorage.getItem('po
   lim: { inc: 20, never: 20, ns: 20 } };
 
 /* ───────────── Start ───────────── */
-function boot() {
+async function boot() {
   $('#ver').textContent = 'v' + P.APP_VERSION;
   if (!DB.init()) return screen('setup');
   screen('loading');
-  DB.watchUser(u => {
-    if (!u) { DB.stop(); return screen('login'); }
-    DB.start(() => screen('denied'));
-    screen('app');
+  await DB.finishWipe(() => toast('Finishing sign-out: please close the other tabs of this app.', true));
+  let signedIn = false;
+  DB.watchUser(async u => {
+    if (DB.sync.leaving) return; // signing out here: DB.logout reloads the page when the data is removed
+    if (!u) { DB.stop(); if (signedIn) return location.reload(); return screen('login'); } // signed out in another tab: forget what is in memory
+    signedIn = true;
+    let denied = false;
+    DB.start(() => { if (denied) return; denied = true; screen('denied'); DB.dropLocalCopy(); });
+    // online: let the server say first if this user may see the data; slow or no internet: open with the copy on this device
+    if (navigator.onLine) await Promise.race([DB.access, new Promise(r => setTimeout(r, 3000))]);
+    if (!denied) screen('app');
   });
   DB.onChange(() => { if ($('#app').hidden) return; render(); });
   DB.onSync(drawSync);
@@ -95,11 +102,13 @@ function render() {
   if (!DB.sync.loaded) return;
   document.querySelectorAll('#nav [data-view]').forEach(b => b.classList.toggle('on', b.dataset.view === st.view || (st.view === 'ben' && b.dataset.view === 'people')));
   $('.gear').classList.toggle('on', st.view === 'settings');
-  // No-show: days passed without arrival (once per day per device)
+  // No-show: days passed without arrival (once per day per device). Only when appointments and visits are up to date:
+  // an old copy could write No-show over an appointment that another device checked in or moved.
   const t = P.today();
-  if (localStorage.getItem('po.noshow') !== t) { localStorage.setItem('po.noshow', t); const w = P.noShowWrites(S); if (w.length) DB.save(w, 'No-show', w.length + ' appointment(s)'); }
+  if (localStorage.getItem('po.noshow') !== t && DB.isFresh('appts', 'visits')) { localStorage.setItem('po.noshow', t); const w = P.noShowWrites(S); if (w.length) DB.save(w, 'No-show', w.length + ' appointment(s)'); }
   // settings saved by an older version: add the v4.3 lists once (third branch, device work types …)
-  if (DB.sync.fromServer && !render.up) { const up = P.upgradeConfig(S.cfg); render.up = true; if (up) { DB.saveConfig(up); fillBranch(); } }
+  // (only with the settings that are on the server: never upgrade the built-in defaults)
+  if (DB.isFresh('config') && !render.up) { const up = P.upgradeConfig(S.cfg); render.up = true; if (up) { DB.saveConfig(up); fillBranch(); } }
   st.fu = followUp();
   const fc = $('#fuCount'); fc.hidden = !st.fu.total; fc.textContent = st.fu.total;
   const v = VIEWS[st.view] || VIEWS.today;
@@ -767,7 +776,7 @@ const ACT = {
     const staffOf = r => (S.cfg.staff || []).filter(s => s.role === r).map(s => s.name);
     const prevWork = P.rows(S, 'work').filter(w => w.LinkedVisitID === d.id && P.isLive(w)).map(w => w.WorkType);
     const hasA = P.rows(S, 'assess').some(a => a.VisitID === d.id && P.isLive(a));
-    const done = P.asList(visit.SessionTypes);
+    const done = P.asList(visit.SessionTypes).filter(x => x !== 'Assessment' || hasA); // assessment voided: it can be ticked again
     const isA = v => v.SessionTypes.includes('Assessment') && !hasA;
     // who assessed / which physio / which technician come from the staff already ticked in part 1: asked again only if more than one fits
     const TECH = ['P&O technician', 'Technical Officer'];
