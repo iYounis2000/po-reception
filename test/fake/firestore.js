@@ -3,7 +3,7 @@
 const F = window.F; window.W = []; // W = everything the app tried to save
 const wiped = () => localStorage.getItem('fake.wiped');
 export const persistentLocalCache = () => {}, persistentMultipleTabManager = () => {}, initializeFirestore = () => ({}), CACHE_SIZE_UNLIMITED = -1,
-  connectFirestoreEmulator = () => {}, addDoc = () => {}, where = () => {}, serverTimestamp = () => 'TS', disableNetwork = async () => {}, enableNetwork = async () => {};
+  connectFirestoreEmulator = () => {}, addDoc = () => {}, where = () => {}, serverTimestamp = () => 'TS', deleteField = () => 'DELETE', disableNetwork = async () => {}, enableNetwork = async () => {};
 export const waitForPendingWrites = () => F.waiting ? new Promise(() => {}) : Promise.resolve();
 export const terminate = async () => {};
 export const clearIndexedDbPersistence = async () => { localStorage.setItem('fake.wiped', '1'); };
@@ -24,4 +24,4 @@ export const onSnapshot = (q, a, b, c) => {
   return () => clearTimeout(t);
 };
 export const setDoc = async (r, d) => { window.W.push([r.c + '/' + r.id, d]); };
-export const writeBatch = () => { const o = []; return { set: (r, d) => o.push([r.c + '/' + r.id, d]), commit: async () => { window.W.push(...o); } }; };
+export const writeBatch = () => { const o = []; return { set: (r, d) => o.push([r.c + '/' + r.id, d]), update: (r, d) => o.push([r.c + '/' + r.id, d]), commit: async () => { window.W.push(...o); } }; };

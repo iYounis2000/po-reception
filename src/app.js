@@ -456,6 +456,7 @@ function openForm(title, sub, fields, onSubmit, okLabel) {
     if (f.t === 'dmy') { const x = String(f.v || ''); const m = x.match(/^(\d{4})-(\d{2})-(\d{2})$/); vals[f.n + 'D'] = m ? String(Number(m[3])) : ''; vals[f.n + 'M'] = m ? String(Number(m[2])) : ''; vals[f.n + 'Y'] = m ? m[1] : x; return; }
     if (f.n) vals[f.n] = f.v !== undefined ? f.v : (f.t === 'chips' ? [] : f.t === 'check' ? false : '');
   });
+  const was = structuredClone(vals); // the form as it opened: shows what the user changed
   const draw = () => {
     $('#dlgBody').innerHTML = fields.map(f => {
       if (f.show && !f.show(vals)) return '';
@@ -502,7 +503,7 @@ function openForm(title, sub, fields, onSubmit, okLabel) {
     try {
       const miss = fields.filter(f => f.req && (!f.show || f.show(vals)) && (Array.isArray(vals[f.n]) ? !vals[f.n].length : !String(vals[f.n]).trim()));
       if (miss.length) throw new P.UserError('Please fill: ' + miss.map(f => typeof f.l === 'function' ? f.l(vals) : f.l).join(', '));
-      const msg = onSubmit(vals);
+      const msg = onSubmit(vals, was);
       dlg.close();
       if (msg) toast(msg);
     } catch (e) { $('#dlgErr').textContent = e instanceof P.UserError ? e.message : 'Error: ' + e.message; if (!(e instanceof P.UserError)) console.error(e); }
@@ -515,12 +516,19 @@ function openForm(title, sub, fields, onSubmit, okLabel) {
 }
 $('#dlgCancel').onclick = e => { e.preventDefault(); $('#dlg').close(); };
 
+/** For an edit form: call it when the form opens; on Save it gives the values to save, with what others changed meanwhile (see P.mergeEdit).
+ *  map turns the form's boxes into the row's fields. */
+function editing(k, id, map) {
+  const opened = S[k].get(id), known = {};
+  return (vals, was) => { const m = map || (x => x); return P.mergeEdit(opened, S[k].get(id) || opened, m(structuredClone(was)), m(vals), known); };
+}
 /** Save an edit; the change log gets each changed field (old → new). */
 function saveEdit(res, action, details) {
   if (!res.result.length) return 'No changes';
   DB.save(res.writes, action, details + ': ' + res.result.join('; '));
   return 'Saved · ' + res.result.length + ' change' + (res.result.length > 1 ? 's' : '');
 }
+function savePerson(res, action, id) { DB.save(res.writes, action, id + (res.changes.length ? ': ' + res.changes.join('; ') : '')); return res.result; }
 function apply(res, action, details) { DB.save(res.writes, action, details); return res.result; }
 const benName = id => (S.bens.get(id) || {}).FullName || id;
 const who = id => `<b dir="auto">${esc(benName(id))}</b> · ${esc(id)}`;
@@ -617,14 +625,16 @@ const ACT = {
   called: (d, el) => { apply(P.markCalled(S, d.id, el.checked, (DB.user() || {}).email), 'Called', d.id); },
   finish: d => {
     const v = S.visits.get(d.id);
+    const edit = editing('visits', d.id);
     openForm('Finish visit', who(v.NationalID) + `<br><span class="muted">Done: ${esc(v.SessionTypes || 'nothing recorded yet')}. Choose the outcome after the session.</span>`, [
       { n: 'VisitOutcome', l: 'Visit outcome', t: 'radio', list: 'VisitOutcome', req: true, wide: true },
       { n: 'Notes', l: 'Notes', t: 'textarea', wide: true },
       { t: 'html', html: () => P.hasAssessment(S, v.NationalID) || P.asList(v.SessionTypes).includes('Assessment') ? '' : '<p class="note warn wide">This person has never had a P&amp;O assessment. Everyone should see P&amp;O at least once: record an assessment or book one.</p>' }
-    ], x => { apply(P.setVisitOutcome(S, d.id, x.VisitOutcome, x.Notes), 'Visit outcome', d.id); return 'Visit finished · ' + x.VisitOutcome; }, 'Finish visit');
+    ], (x, was) => { edit({ VisitOutcome: x.VisitOutcome }, was); apply(P.setVisitOutcome(S, d.id, x.VisitOutcome, x.Notes), 'Visit outcome', d.id); return 'Visit finished · ' + x.VisitOutcome; }, 'Finish visit');
   },
   refEdit: d => {
     const r = S.refs.get(d.id);
+    const edit = editing('refs', d.id);
     openForm('Referral', who(r.NationalID) + ` · <a href="#" data-act="open" data-id="${esc(r.NationalID)}">open person</a>`, [
       { n: 'RefDate', l: 'Date', t: 'date', req: true, v: r.RefDate },
       { n: 'Direction', l: 'Direction', t: 'radio', list: 'RefDirection', req: true, v: r.Direction },
@@ -635,7 +645,7 @@ const ACT = {
       { n: 'OutcomeDate', l: 'Outcome date', t: 'date', v: r.OutcomeDate || P.today(), show: v => v.Outcome !== 'Pending' },
       { n: 'InSurveyCTO', l: 'Entered in SurveyCTO?', t: 'radio', list: 'YesNo', v: r.InSurveyCTO || '', show: v => v.Outcome === 'Successful' },
       { n: 'Notes', l: 'Notes', t: 'textarea', wide: true, v: r.Notes || '' }
-    ], v => saveEdit(P.updateReferral(S, d.id, v), 'Edit referral', r.NationalID + ' ' + d.id));
+    ], (v, was) => saveEdit(P.updateReferral(S, d.id, edit(v, was)), 'Edit referral', r.NationalID + ' ' + d.id));
   },
   xlPeople: () => xlList('People', st.peopleList.map(r => { const b = S.bens.get(r.NationalID) || {}; return { NationalID: r.NationalID, FullName: r.FullName, Phone: b.Phone, Branch: b.Branch, Governorate: b.Governorate, Status: r.CurrentStatus, Case: r.CaseNo, RegDate: b.RegDate, LastVisit: r.LastVisitDate, DaysSinceLastVisit: r.DaysSinceLastVisit, Limbs: r.Limbs, Diagnosis: r.LatestDiagnosis, EverAssessed: P.hasAssessment(S, r.NationalID) ? 'Yes' : 'No' }; })),
   xlRefs: () => xlList('Referrals', st.refList.map(r => ({ Date: r.RefDate, NationalID: r.NationalID, FullName: r.FullName, Phone: r.Phone, Branch: r.Branch, Direction: r.Direction, Organization: r.Organization, FocalPoint: r.FocalPoint, Reason: r.Reason, Outcome: r.Outcome, OutcomeDate: r.OutcomeDate, DaysWaiting: r.DaysWaiting, InSurveyCTO: r.InSurveyCTO, Notes: r.Notes }))),
@@ -725,17 +735,15 @@ const ACT = {
 
   editBen: d => {
     const b = S.bens.get(d.id);
+    const edit = editing('bens', d.id, v => { delete v.undefined; return Object.assign(v, dobVals(v), { Limbs: limbsFromVals(v) }); });
     openForm('Edit details', who(d.id), [
       { n: 'FullName', l: 'Full name', req: true, wide: true, v: b.FullName || '' },
       { n: 'Phone', l: 'Phone', t: 'tel', req: true, v: b.Phone || '' },
       { n: 'Address', l: 'Address', v: b.Address || '' },
       ...BRANCH_FIELDS(b),
       ...BEN_EXTRA.map(f => Object.assign({}, f, { v: b[f.n] || '' })), DOB_FIELD(b), ...limbFields(P.limbsOf(b)), ...BEN_LATER.map(f => Object.assign({}, f, { v: b[f.n] || '' }))
-    ].map(f => f.t === 'h' ? Object.assign({}, f, { v: undefined }) : f), v => {
-      delete v.undefined;
-      Object.assign(v, dobVals(v));
-      v.Limbs = limbsFromVals(v);
-      const r = apply(P.updateBen(S, d.id, v), 'Edit person', d.id);
+    ].map(f => f.t === 'h' ? Object.assign({}, f, { v: undefined }) : f), (v, was) => {
+      const r = savePerson(P.updateBen(S, d.id, edit(v, was)), 'Edit person', d.id);
       return 'Saved · record ' + r.toLowerCase();
     });
   },
@@ -750,12 +758,15 @@ const ACT = {
     if (m.includes('ReferralSource')) f.push(BEN_LATER[2]);
     if (m.includes('GeneralAssessmentInSurveyCTO')) f.push(BEN_LATER[3]);
     if (m.includes('Limbs')) f.push(...limbFields(P.limbsOf(b)));
-    openForm('Complete missing information', who(d.id) + `<br><span class="muted">Missing: ${esc(miss(m))}</span>`, f, v => {
+    const edit = editing('bens', d.id, v => {
       const ch = {};
       ['Gender', 'ReferralSource', 'GeneralAssessmentInSurveyCTO'].forEach(k => { if (m.includes(k) && v[k]) ch[k] = v[k]; });
       if (m.includes('DateOfBirth')) Object.assign(ch, dobVals(v));
       if (m.includes('Limbs')) ch.Limbs = limbsFromVals(v);
-      const r = apply(P.updateBen(S, d.id, ch), 'Complete person', d.id);
+      return ch;
+    });
+    openForm('Complete missing information', who(d.id) + `<br><span class="muted">Missing: ${esc(miss(m))}</span>`, f, (v, was) => {
+      const r = savePerson(P.updateBen(S, d.id, edit(v, was)), 'Complete person', d.id);
       return 'Saved · record ' + r.toLowerCase();
     });
   },
@@ -784,6 +795,7 @@ const ACT = {
     const pickOr = (v, roles, all) => { const p = picked(v, roles); return p.length ? p : all(); };
     const one = (v, roles) => { const p = picked(v, roles); return p.length === 1 ? p[0] : ''; };
     const fromTicked = (v, roles) => picked(v, roles).length !== 1;
+    const edit = editing('visits', d.id);
     openForm('Record what happened', who(visit.NationalID) + ` · arrived ${esc(P.hhmm(visit.CreatedAt))}` + (visit.LinkedApptID && S.appts.get(visit.LinkedApptID) ? ' · appointment: ' + esc(S.appts.get(visit.LinkedApptID).Purpose) : ' · walk-in') + (done.length || prevWork.length ? `<br><span class="muted">Already saved: ${esc(done.concat(prevWork).join(', '))}. Tick only what is new.</span>` : ''), [
       { t: 'h', l: '1 · Who worked with them' },
       { n: 'roles', l: 'Roles', t: 'chips', list: 'Roles', v: P.asList(visit.StaffInvolved), wide: true },
@@ -818,7 +830,9 @@ const ACT = {
       { n: 'Donor', l: 'Donor', t: 'select', list: 'Donor', v: visit.Donor || S.cfg.settings.DefaultDonor },
       { n: 'Notes', l: 'Notes', t: 'textarea', wide: true },
       { n: 'VisitOutcome', l: 'Visit outcome (after the session)', t: 'radio', list: 'VisitOutcome', wide: true, v: visit.VisitOutcome || '', hint: 'Leave empty if the session is not over yet: the visit stays open on Today.' }
-    ], v => {
+    ], (v, was) => {
+      // donor, prosthesis type and outcome are single values: keep another device's change, or ask. Sessions, staff and notes are added to what is there.
+      Object.assign(v, edit({ Donor: v.Donor, Phase: v.Phase, VisitOutcome: v.VisitOutcome }, was));
       const names = v.StaffNames.filter(n => v.roles.includes(role[n]));
       if (!fromTicked(v, TECH)) { v.AssessedBy = one(v, TECH); v.DoneBy = one(v, TECH); }
       if (picked(v, ['Physio']).length === 1) v.Physio = one(v, ['Physio']);
@@ -826,7 +840,7 @@ const ACT = {
       const work = v.workType !== 'None' ? { WorkType: v.workType, Limbs: v.Limbs, Components: P.isMaintType(v.workType) ? [] : v.Components, DeviceSource: v.DeviceSource, Item: v.Item, CertificateArchived: v.CertificateArchived, Phase: v.Phase, DoneBy: v.DoneBy, Received: v.Received } : null;
       const r = apply(P.completeVisit(S, d.id, {
         SessionTypes: v.SessionTypes, MHPSSFormat: v.MHPSSFormat, StaffInvolved: v.roles, StaffNames: names, Phase: P.phaseOfType(v.workType) || v.Phase, Donor: v.Donor, Notes: v.Notes, work,
-        VisitOutcome: v.VisitOutcome !== visit.VisitOutcome ? v.VisitOutcome : '',
+        VisitOutcome: v.VisitOutcome !== (S.visits.get(d.id).VisitOutcome || '') ? v.VisitOutcome : '',
         assessment: { AssessedBy: v.AssessedBy, Physio: v.Physio, Diagnosis: v.Diagnosis, AssessOutcome: v.AssessOutcome, Action: v.Action, SurgerySinceLast: v.SurgerySinceLast, SurgeryType: v.SurgeryType, SurgeryDate: v.SurgeryDate, SurgeryLimbs: v.SurgeryLimbs,
           LimbLevels: bv.limbs.map((l, i) => ({ Limb: l.Limb, Level: v['al' + i] || '' })) }
       }), 'Visit', d.id);
@@ -848,6 +862,7 @@ const ACT = {
 
   editAppt: d => {
     const ap = S.appts.get(d.id);
+    const edit = editing('appts', d.id);
     openForm('Change appointment', who(ap.NationalID) + (ap.CalledAt ? '<br><span class="muted">Already called. Changing the date clears the Called tick.</span>' : ''), [
       { n: 'ApptDate', l: 'Date', t: 'date', req: true, v: ap.ApptDate },
       { n: 'ApptSlot', l: 'Time', t: 'radio', list: 'ApptSlot', v: ap.ApptSlot || '' },
@@ -855,7 +870,7 @@ const ACT = {
       { n: 'Branch', l: 'Branch', t: 'radio', list: 'Branch', v: ap.Branch || '' },
       { n: 'Phase', l: 'Prosthesis type', t: 'radio', list: 'Phase', v: ap.Phase || '' },
       { n: 'Notes', l: 'Notes', t: 'textarea', wide: true, v: ap.Notes || '' }
-    ], v => { const moved = apply(P.updateAppointment(S, d.id, v), 'Change appointment', ap.NationalID + ' ' + d.id); return moved ? 'Appointment moved to ' + v.ApptDate : 'Appointment saved'; });
+    ], (v, was) => { v = edit(v, was); const moved = apply(P.updateAppointment(S, d.id, v), 'Change appointment', ap.NationalID + ' ' + d.id); return moved ? 'Appointment moved to ' + v.ApptDate : 'Appointment saved'; });
   },
 
   work: d => {
@@ -879,6 +894,7 @@ const ACT = {
 
   editVisit: d => {
     const v = S.visits.get(d.id);
+    const edit = editing('visits', d.id);
     openForm('Edit visit', who(v.NationalID) + '<br><span class="muted">Changes are kept in the change log. A new date moves its assessment and device work too.</span>', [
       { n: 'VisitDate', l: 'Date', t: 'date', req: true, v: v.VisitDate },
       { n: 'Branch', l: 'Branch', t: 'radio', list: 'Branch', v: v.Branch || '' },
@@ -889,7 +905,7 @@ const ACT = {
       { n: 'Donor', l: 'Donor', t: 'select', list: () => uniqL(lists().Donor.concat(v.Donor ? [v.Donor] : [])), v: v.Donor || '' },
       { n: 'VisitOutcome', l: 'Visit outcome', t: 'radio', wide: true, list: () => uniqL(lists().VisitOutcome.concat(v.VisitOutcome ? [v.VisitOutcome] : [])), v: v.VisitOutcome || '' },
       { n: 'Notes', l: 'Notes', t: 'textarea', wide: true, v: v.Notes || '' }
-    ], x => { return saveEdit(P.updateVisit(S, d.id, x), 'Edit visit', v.NationalID + ' ' + d.id); });
+    ], (x, was) => { return saveEdit(P.updateVisit(S, d.id, edit(x, was)), 'Edit visit', v.NationalID + ' ' + d.id); });
   },
   editAssess: d => {
     const a = S.assess.get(d.id);
@@ -897,6 +913,7 @@ const ACT = {
     const limbs = P.limbsOf(b);
     const lv = l => ((a.LimbLevels || []).find(x => x.Limb === l.Limb) || {}).Level || '';
     const staffOf = r => (S.cfg.staff || []).filter(x => x.role === r).map(x => x.name);
+    const edit = editing('assess', d.id, x => Object.assign(x, { LimbLevels: limbs.map((l, i) => ({ Limb: l.Limb, Level: x['al' + i] || '' })).filter(l => l.Level) }));
     openForm('Edit assessment', who(a.NationalID) + ' · ' + esc(a.AssessDate) + '<br><span class="muted">Changes are kept in the change log.</span>', [
       { n: 'AssessedBy', l: 'Assessed by', t: 'radio', wide: true, list: () => uniqL((S.cfg.staff || []).filter(x => x.role !== 'Physio' && x.role !== 'MHPSS').map(x => x.name).concat(a.AssessedBy ? [a.AssessedBy] : [])), v: a.AssessedBy || '' },
       { n: 'Physio', l: 'Physio who saw them', t: 'radio', list: () => uniqL(staffOf('Physio').concat(a.Physio ? [a.Physio] : [])), v: a.Physio || '' },
@@ -909,38 +926,42 @@ const ACT = {
       { n: 'SurgeryLimbs', l: 'Which limb had the surgery?', t: 'chips', wide: true, list: limbs.map(l => l.Limb), v: P.asList(a.SurgeryLimbs), show: x => x.SurgerySinceLast === 'Yes' && limbs.length > 1 },
       ...limbs.map((l, i) => ({ n: 'al' + i, l: l.Limb + ' · level', t: 'select', list: () => P.levelList(S, l.Limb), v: lv(l) })),
       { n: 'Notes', l: 'Notes', t: 'textarea', wide: true, v: a.Notes || '' }
-    ], x => { x.LimbLevels = limbs.map((l, i) => ({ Limb: l.Limb, Level: x['al' + i] || '' })); return saveEdit(P.updateAssessment(S, d.id, x), 'Edit assessment', a.NationalID + ' ' + d.id); });
+    ], (x, was) => saveEdit(P.updateAssessment(S, d.id, edit(x, was)), 'Edit assessment', a.NationalID + ' ' + d.id));
   },
   editPastAppt: d => {
     const ap = S.appts.get(d.id);
+    const edit = editing('appts', d.id);
     openForm('Edit appointment', who(ap.NationalID) + ' · ' + esc(ap.ApptDate) + ' · ' + esc(ap.Status) + '<br><span class="muted">A past appointment keeps its date. Book a new one for a new date.</span>', [
       { n: 'Purpose', l: 'Purpose', t: 'radio', wide: true, list: () => uniqL(lists().ApptPurpose.concat([ap.Purpose])), v: ap.Purpose },
       { n: 'ApptSlot', l: 'Time', t: 'radio', list: 'ApptSlot', v: ap.ApptSlot || '' },
       { n: 'Status', l: 'Status', t: 'radio', list: ['No-show', 'Cancelled'], v: ap.Status, show: () => ['No-show', 'Cancelled'].includes(ap.Status) },
       { n: 'Notes', l: 'Notes', t: 'textarea', wide: true, v: ap.Notes || '' }
-    ], x => saveEdit(P.updatePastAppointment(S, d.id, x), 'Edit appointment', ap.NationalID + ' ' + d.id));
+    ], (x, was) => saveEdit(P.updatePastAppointment(S, d.id, edit(x, was)), 'Edit appointment', ap.NationalID + ' ' + d.id));
   },
   editDoc: d => {
     const r = S.docs.get(d.id);
+    const edit = editing('docs', d.id);
     openForm('Edit document', who(r.NationalID), [
       { n: 'DocType', l: 'Type', t: 'radio', list: 'DocType', req: true, v: r.DocType },
       { n: 'DocDate', l: 'Date', t: 'date', v: r.DocDate },
       { n: 'FileName', l: 'Name', v: r.FileName || '' },
       { n: 'FileURL', l: 'Link', req: true, wide: true, v: r.FileURL || '' },
       { n: 'Notes', l: 'Notes', t: 'textarea', wide: true, v: r.Notes || '' }
-    ], x => saveEdit(P.updateDocument(S, d.id, x), 'Edit document', r.NationalID + ' ' + d.id));
+    ], (x, was) => saveEdit(P.updateDocument(S, d.id, edit(x, was)), 'Edit document', r.NationalID + ' ' + d.id));
   },
   editClosure: d => {
     const r = S.closures.get(d.id);
+    const edit = editing('closures', d.id);
     openForm('Edit discharge', who(r.NationalID), [
       { n: 'ClosureDate', l: 'Date', t: 'date', req: true, v: r.ClosureDate },
       { n: 'Reason', l: 'Reason', t: 'radio', list: 'ClosureReason', req: true, wide: true, v: r.Reason },
       { n: 'Notes', l: 'Notes', t: 'textarea', wide: true, v: r.Notes || '' }
-    ], x => saveEdit(P.updateClosure(S, d.id, x), 'Edit discharge', r.NationalID + ' ' + d.id));
+    ], (x, was) => saveEdit(P.updateClosure(S, d.id, edit(x, was)), 'Edit discharge', r.NationalID + ' ' + d.id));
   },
   editWork: d => {
     const w = S.work.get(d.id);
     const bv = P.benView(S, w.NationalID);
+    const edit = editing('work', d.id);
     openForm('Edit device work', who(w.NationalID) + `<br><span class="muted">One row = one limb. Changes are kept in the change log.</span>`, [
       { n: 'WorkDate', l: 'Date', t: 'date', req: true, v: w.WorkDate },
       { n: 'WorkType', l: 'Work type', t: 'radio', list: () => uniqL(lists().WorkType.concat([w.WorkType])), req: true, wide: true, v: w.WorkType },
@@ -955,7 +976,8 @@ const ACT = {
       { n: 'Item', l: 'Item / details', v: w.Item || '' },
       { n: 'CertificateArchived', l: 'Certificate archived', t: 'check', v: w.CertificateArchived === true },
       { n: 'Notes', l: 'Notes', t: 'textarea', wide: true, v: w.Notes || '' }
-    ], v => {
+    ], (v, was) => {
+      v = edit(v, was);
       if (P.isMaintType(v.WorkType)) v.Components = [];
       return saveEdit(P.updateDeviceWork(S, d.id, v), 'Edit device work', w.NationalID + ' ' + d.id);
     });
@@ -972,12 +994,13 @@ const ACT = {
 
   refOutcome: d => {
     const r = S.refs.get(d.id);
+    const edit = editing('refs', d.id);
     openForm('Referral outcome', who(r.NationalID) + ` · ${esc(r.Direction)} · ${esc(r.Organization)} · ${esc(r.RefDate)}`, [
       { n: 'Outcome', l: 'Outcome', t: 'radio', list: () => lists().RefOutcome.filter(x => x !== 'Pending'), req: true },
       { n: 'OutcomeDate', l: 'Outcome date', t: 'date', v: P.today() },
       { n: 'InSurveyCTO', l: 'Entered in SurveyCTO?', t: 'radio', list: 'YesNo', show: v => v.Outcome === 'Successful' },
       { n: 'Notes', l: 'Notes', t: 'textarea', wide: true }
-    ], v => { apply(P.setReferralOutcome(S, d.id, v), 'Referral outcome', d.id); return 'Outcome saved'; });
+    ], (v, was) => { edit({ Outcome: v.Outcome }, was); apply(P.setReferralOutcome(S, d.id, v), 'Referral outcome', d.id); return 'Outcome saved'; });
   },
 
   close: d => openForm('Discharge', who(d.id) + '<br><span class="muted">This ends their current case. If they come back later (repair, maintenance, new prosthesis), a new case starts; earlier cases stay in the history.</span>', [

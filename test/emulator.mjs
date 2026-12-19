@@ -95,4 +95,37 @@ try {
     await d.p.evaluateOnNewDocument(() => { window.__seen = false; setInterval(() => { const a = document.querySelector('#app'); if (a && !a.hidden) window.__seen = true; }, 10); });
     await d.p.reload(); await d.shown('denied'); assert.equal(await d.p.evaluate(() => window.__seen), false); await until('the copy to be gone', async () => await d.copy() === 0);
   });
+
+  /* two people on the same record */
+  const pair = async () => { const r = []; for (const n of ['x', 'y']) { const d = await device(n + Math.random()); await d.login('staff@test.com'); await d.shown('app'); await d.online(); await until('the person', () => d.text('Test Person')); r.push(d); } return r; };
+  const go = d => d.p.evaluate(() => { const a = document.createElement('a'); a.dataset.act = 'open'; a.dataset.id = 'T-000001'; document.querySelector('#main').append(a); a.click(); });
+  const editBen = async d => { await go(d); await sleep(200); await d.click('[data-act=editBen]'); await sleep(200); };
+  const type = (d, f, v) => d.p.evaluate((f, v) => { const e = document.querySelector('#dlgBody [name=' + f + ']'); e.value = v; e.dispatchEvent(new Event(e.tagName === 'SELECT' ? 'change' : 'input', { bubbles: true })); }, f, v);
+  const chip = (d, t) => d.p.evaluate(t => { const x = [...document.querySelectorAll('#dlgBody .ch')].find(e => e.textContent.trim() === t); if (!x) throw new Error('no choice ' + t); x.click(); }, t);
+  const save = async d => { await d.click('#dlgOk'); await sleep(400); return d.p.evaluate(() => document.querySelector('#dlg').open ? document.querySelector('#dlgErr').textContent : ''); };
+  const person = () => get('beneficiaries/T-000001');
+  await test('two forms open on one person, different details: both are kept', async () => {
+    const [a, b] = await pair(); await editBen(a); await editBen(b);
+    await type(a, 'Phone', '0599000111'); assert.equal(await save(a), ''); await until('the phone', async () => (await person()).Phone === '0599000111'); await sleep(1000);
+    await type(b, 'Address', 'New address'); assert.equal(await save(b), ''); await until('the address', async () => (await person()).Address === 'New address');
+    assert.equal((await person()).Phone, '0599000111');
+  });
+  await test('two forms open, same detail: the second person is asked', async () => {
+    const [a, b] = await pair(); await editBen(a); await editBen(b);
+    await type(a, 'Phone', '111'); assert.equal(await save(a), ''); await until('the phone', async () => (await person()).Phone === '111'); await sleep(1000);
+    await type(b, 'Phone', '222'); assert.match(await save(b), /Someone else changed this.*Phone is now "111" \(you have "222"\)/); assert.equal((await person()).Phone, '111');
+    assert.equal(await save(b), ''); await until('the chosen phone', async () => (await person()).Phone === '222');
+  });
+  await test('both offline, different details of one person: both arrive', async () => {
+    const [a, b] = await pair(); await a.p.setOfflineMode(true); await b.p.setOfflineMode(true); await sleep(1000); await editBen(a); await editBen(b);
+    await type(a, 'Phone', '333'); assert.equal(await save(a), ''); await type(b, 'Address', 'Offline address'); assert.equal(await save(b), '');
+    await a.p.setOfflineMode(false); await until('the phone', async () => (await person()).Phone === '333', 30000); await b.p.setOfflineMode(false); await until('the address', async () => (await person()).Address === 'Offline address', 30000);
+    assert.equal((await person()).Phone, '333');
+  });
+  await test('two people record on one visit at the same time: both sessions are kept', async () => {
+    await put('visits/V-1', { VisitID: 'V-1', NationalID: 'T-000001', VisitDate: day(0), Branch: 'KH', Donor: 'My donor', SessionTypes: '', StaffNames: '', StaffInvolved: '', Status: 'OK', CreatedAt: new Date().toISOString() });
+    const [a, b] = await pair(); for (const d of [a, b]) { await until('the visit', () => d.p.evaluate(() => !!document.querySelector('[data-act=tick]'))); await d.click('[data-act=tick]'); await sleep(200); }
+    await chip(a, 'Fitting'); assert.equal(await save(a), ''); await until('Fitting', async () => (await get('visits/V-1')).SessionTypes === 'Fitting'); await sleep(1000);
+    await chip(b, 'Physiotherapy'); assert.equal(await save(b), ''); await until('both', async () => (await get('visits/V-1')).SessionTypes === 'Fitting, Physiotherapy');
+  });
 } finally { await Promise.all(open.map(b => b.close().catch(() => {}))); srv.close(); emu.kill('SIGINT'); await Promise.race([new Promise(r => emu.on('exit', r)), sleep(10000)]); fs.rmSync(dir, { recursive: true, force: true }); }
