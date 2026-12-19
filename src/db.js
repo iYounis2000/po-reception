@@ -11,7 +11,8 @@ import {
   connectFirestoreEmulator, setDoc, addDoc, waitForPendingWrites, disableNetwork, enableNetwork,
   terminate, clearIndexedDbPersistence, deleteField
 } from 'firebase/firestore';
-import { COLL, emptyStore, defaultConfig, UserError, changesOnly, asList, department } from './logic.js';
+import { COLL, emptyStore, defaultConfig, UserError, changesOnly } from './logic.js';
+import { readRow, extras } from './rows.js';
 
 const cfg = window.PO_FIREBASE_CONFIG;
 export const configured = !!(cfg && cfg.apiKey && !/PASTE/.test(cfg.apiKey));
@@ -101,7 +102,7 @@ export async function start(onDenied) {
   await Promise.all(Object.entries(COLL).map(async ([k, c]) => {
     let snap;
     try { snap = await getDocsFromCache(collection(fs, c)); } catch (e) { return; }
-    snap.forEach(d => store[k].set(d.id, strip(d.data())));
+    snap.forEach(d => store[k].set(d.id, readRow(store, k, d.id, d.data())));
     store['_max_' + k] = maxU(snap);
   }));
   try { const c = await getDocFromCache(doc(fs, 'config', 'main')); if (c.exists()) { applyConfig(c.data()); cfgKnown = true; } } catch (e) { /* first time */ }
@@ -114,7 +115,7 @@ export async function start(onDenied) {
     // includeMetadataChanges: without it there is no event when the copy here was already up to date
     unsubs.push(onSnapshot(query(collection(fs, c), where('_u', '>=', since)), { includeMetadataChanges: true }, snap => {
       let n = 0;
-      snap.docChanges().forEach(ch => { if (ch.type !== 'removed') { store[k].set(ch.doc.id, strip(ch.doc.data())); n++; } });
+      snap.docChanges().forEach(ch => { if (ch.type !== 'removed') { store[k].set(ch.doc.id, readRow(store, k, ch.doc.id, ch.doc.data())); n++; } });
       if (!snap.metadata.fromCache) { accessOk(); if (!sync.fromServer) { sync.fromServer = true; syncChanged(); } }
       setFresh(k, !snap.metadata.fromCache);
       if (n) changed();
@@ -147,46 +148,6 @@ function maxU(snap) {
   snap.forEach(d => { if (d.metadata.hasPendingWrites) return; const u = d.get('_u'); if (u && u.toMillis) m = Math.max(m, u.toMillis()); });
   return m;
 }
-function strip(d) { const o = Object.assign({}, d); delete o._u; delete o._by; return addAdded(o); }
-
-/* ── Ticks and notes added on two devices at once (offline) are both kept ──
-   A comma list (sessions, staff, roles) or a note that only grew is also saved as one entry per added value in _add.
-   Two devices write different entries, so the server keeps both; on reading, the entries are added back to the field. */
-const ADD = { visits: ['SessionTypes', 'StaffNames', 'StaffInvolved'] };
-const NOTE = 'Notes', SEP = ' | ';
-const key = v => encodeURIComponent(v).replace(/\./g, '%2E');
-function addAdded(o) {
-  const add = o._add; delete o._add;
-  if (!add || typeof add !== 'object') return o;
-  let types = false;
-  Object.keys(add).forEach(f => {
-    const m = add[f] || {};
-    if (f === NOTE) {
-      Object.keys(m).sort().forEach(k => { const part = String(m[k] || ''); if (part && !String(o.Notes || '').includes(part)) o.Notes = o.Notes ? o.Notes + SEP + part : part; });
-      return;
-    }
-    const now = asList(o[f]), more = Object.keys(m).filter(k => m[k] === true).map(decodeURIComponent).filter(v => !now.includes(v));
-    if (more.length) { o[f] = now.concat(more).join(', '); if (f === 'SessionTypes') types = true; }
-  });
-  if (types) o.Department = department(store, asList(o.SessionTypes)) || o.Department || '';
-  return o;
-}
-/** The _add entries for one save: values added to a list, text added to the notes. A value taken away clears that field's entries. */
-function addEntries(c, old, data) {
-  const out = {};
-  (ADD[c] || []).forEach(f => {
-    const was = asList(old && old[f]), now = asList(data[f]);
-    if (was.some(v => !now.includes(v))) { out[f] = deleteField(); return; }
-    const more = now.filter(v => !was.includes(v));
-    if (more.length) out[f] = Object.fromEntries(more.map(v => [key(v), true]));
-  });
-  const was = String((old && old[NOTE]) || ''), now = String(data[NOTE] || '');
-  if (now !== was && (old || c === 'visits')) {
-    if (now.startsWith(was ? was + SEP : '') && now.length > was.length) out[NOTE] = { [Date.now().toString(36) + Math.random().toString(36).slice(2, 6)]: was ? now.slice(was.length + SEP.length) : now };
-    else if (old) out[NOTE] = deleteField(); // notes rewritten in an edit form: what is in the box is the note
-  }
-  return Object.keys(out).length ? { _add: out } : {};
-}
 function applyConfig(c) {
   const def = defaultConfig();
   store.cfg = { lists: Object.assign(def.lists, c.lists || {}), deptMap: c.deptMap || def.deptMap, staff: c.staff || def.staff,
@@ -199,16 +160,15 @@ export function save(writes, logAction, logDetails) {
   const who = (user() && user().email) || '';
   // a new row is sent whole; for a row that exists only the changed fields are sent, so another device's changes to the rest stay.
   // Always merged into what is on the server: a visit opened on two devices offline has the same ID on both (see dayId) and becomes one row.
-  const before = writes.map(([c, id]) => store[KEY_OF[c]].get(id));
-  writes.forEach(([c, id, data]) => store[KEY_OF[c]].set(id, Object.assign({}, data)));
+  const before = writes.map(([c, id, data]) => { const m = store[KEY_OF[c]], old = m.get(id); m.set(id, Object.assign({}, data)); return old; });
   changed();
   for (let i = 0; i < writes.length; i += 400) {
     const b = writeBatch(fs);
     writes.slice(i, i + 400).forEach(([c, id, data], j) => {
       const old = before[i + j], stamp = { _u: serverTimestamp(), _by: who };
-      const k = KEY_OF[c], extra = addEntries(k, old, data);
-      if (!old) { b.set(doc(fs, c, id), Object.assign({}, clean(data), extra, stamp), { merge: true }); return; }
-      const ch = changesOnly(clean(old), clean(data));
+      const k = KEY_OF[c], now = clean(data);
+      if (!old) { b.set(doc(fs, c, id), Object.assign({}, now, extras(k, id, old, now, now, deleteField), stamp), { merge: true }); return; }
+      const ch = changesOnly(clean(old), now), extra = extras(k, id, old, now, ch.set, deleteField);
       b.set(doc(fs, c, id), Object.assign(ch.set, Object.fromEntries(ch.remove.map(f => [f, deleteField()])), extra, stamp), { merge: true });
     });
     if (logAction && i === 0) b.set(doc(collection(fs, 'log')), { When: new Date().toISOString(), Who: who, Action: logAction, Details: String(logDetails || '').slice(0, 500) });

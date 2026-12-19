@@ -1,7 +1,7 @@
 // Several devices on the Firebase emulator, with the real firestore.rules (a local pretend database: nothing real is touched).
 // Run: npm run test:emulator   (needs Java and Chrome; CHROME=path if it is not found)
 import * as esbuild from 'esbuild'; import puppeteer from 'puppeteer-core'; import { spawn } from 'node:child_process';
-import fs from 'node:fs'; import path from 'node:path'; import http from 'node:http'; import os from 'node:os'; import assert from 'node:assert/strict';
+import fs from 'node:fs'; import path from 'node:path'; import http from 'node:http'; import os from 'node:os'; import assert from 'node:assert/strict'; import { readRow } from '../src/rows.js'; import { emptyStore } from '../src/logic.js';
 const CHROME = process.env.CHROME || ['/Applications/Google Chrome.app/Contents/MacOS/Google Chrome', '/usr/bin/google-chrome'].find(f => fs.existsSync(f));
 const sleep = ms => new Promise(r => setTimeout(r, ms));
 const until = async (what, fn, ms = 20000) => { const end = Date.now() + ms; for (;;) { try { if (await fn()) return; } catch (e) { /* page is loading */ } if (Date.now() > end) throw new Error('waited too long for: ' + what); await sleep(200); } };
@@ -26,7 +26,7 @@ let log = ''; emu.stdout.on('data', d => { log += d; }); emu.stderr.on('data', d
 const DB = 'http://127.0.0.1:8080/v1/projects/demo-po/databases/(default)/documents', OWNER = { Authorization: 'Bearer owner', 'content-type': 'application/json' };
 const val = v => typeof v === 'number' ? { integerValue: String(v) } : Array.isArray(v) ? { arrayValue: { values: v.map(val) } } : v && v.ts ? { timestampValue: v.ts } : v && typeof v === 'object' ? { mapValue: { fields: fields(v) } } : { stringValue: String(v) };
 const fields = o => Object.fromEntries(Object.entries(o).map(([k, v]) => [k, val(v)]));
-const un = f => 'stringValue' in f ? f.stringValue : 'integerValue' in f ? Number(f.integerValue) : 'arrayValue' in f ? (f.arrayValue.values || []).map(un) : 'mapValue' in f ? Object.fromEntries(Object.entries(f.mapValue.fields || {}).map(([k, v]) => [k, un(v)])) : null;
+const un = f => 'stringValue' in f ? f.stringValue : 'booleanValue' in f ? f.booleanValue : 'integerValue' in f ? Number(f.integerValue) : 'arrayValue' in f ? (f.arrayValue.values || []).map(un) : 'mapValue' in f ? Object.fromEntries(Object.entries(f.mapValue.fields || {}).map(([k, v]) => [k, un(v)])) : null;
 const put = async (p, o) => { const r = await fetch(DB + '/' + p, { method: 'PATCH', headers: OWNER, body: JSON.stringify({ fields: fields({ _u: { ts: new Date().toISOString() }, ...o }) }) }); assert.ok(r.ok, await r.text()); };
 const get = async p => { const r = await fetch(DB + '/' + p, { headers: OWNER }); return r.ok ? un({ mapValue: await r.json() }) : null; };
 const reset = () => fetch('http://127.0.0.1:8080/emulator/v1/projects/demo-po/databases/(default)/documents', { method: 'DELETE' });
@@ -155,5 +155,42 @@ try {
     await a.click('[data-act=ref]'); await sleep(300); await chip(a, 'Out').catch(() => {}); await type(a, 'Organization', 'ICRC'); assert.equal(await save(a), '');
     await until('the referral', async () => (await live('referrals')).length === 1);
     assert.equal((await live('referrals'))[0].Branch, 'KH');
+  });
+
+  /* v4.3.8: the same visit or assessment saved by two offline devices: nobody's work is lost */
+  const walk = d => d.p.evaluate(() => { const x = document.createElement('button'); x.dataset.act = 'walkin'; x.dataset.id = 'T-000001'; document.body.append(x); x.click(); });
+  const seen = async (k, c) => { const x = await fetch(DB + '/' + c + '?pageSize=300', { headers: OWNER }); return ((await x.json()).documents || []).map(d => readRow(emptyStore(), k, d.name.split('/').pop(), un({ mapValue: d }))); }; // as the app shows it
+  const offPair = async noAppt => { const [a, b] = await pair(); if (noAppt) { await put('appointments/AP-1', { ...ap, Status: 'Cancelled' }); await sleep(1200); } await offline(a, b); return [a, b]; };
+  const sync = async (first, second) => { await online(first); await sleep(2500); await online(second); await sleep(3500); };
+  const remove = async d => { await d.click('[data-act=void]'); await sleep(300); await type(d, 'reason', 'mistake'); assert.equal(await save(d), ''); };
+  for (const realFirst of [true, false]) await test('a visit opened by mistake and removed offline does not remove a colleague\'s visit (' + (realFirst ? 'removal last' : 'removal first') + ')', async () => {
+    const [a, b] = await offPair(true); await walk(a); await sleep(400); await a.click('#dlgCancel'); await sleep(300); await remove(a);
+    await walk(b); await sleep(400); await chip(b, 'Fitting'); assert.equal(await save(b), ''); await (realFirst ? sync(b, a) : sync(a, b));
+    const v = (await seen('visits', 'visits')).filter(x => x.Status === 'OK'); assert.equal(v.length, 1); assert.equal(v[0].SessionTypes, 'Fitting'); assert.equal(v[0].Notes, '');
+    for (const d of [a, b]) assert.ok(await d.text('Fitting'));
+    await b.click('.gear'); await b.click('#nav [data-view=today]'); await sleep(200); // removed by someone who sees it all: really removed
+    await go(b); await sleep(300); await b.click('[data-act=void][data-k=visits]'); await sleep(300); await type(b, 'reason', 'really'); assert.equal(await save(b), ''); await sleep(1500);
+    assert.equal((await seen('visits', 'visits')).filter(x => x.Status === 'OK').length, 0);
+  });
+  await test('recording offline on a visit that a colleague removes: the recorded work stays', async () => {
+    const [a, b] = await pair(); await put('appointments/AP-1', { ...ap, Status: 'Cancelled' }); await walk(a); await sleep(400); await a.click('#dlgCancel'); await until('the visit on both', () => b.p.evaluate(() => !!document.querySelector('[data-act=tick]'))); await offline(a, b);
+    await remove(a); await b.click('[data-act=tick]'); await sleep(300); await chip(b, 'Fitting'); assert.equal(await save(b), ''); await sync(b, a);
+    const v = (await seen('visits', 'visits')).filter(x => x.Status === 'OK'); assert.equal(v.length, 1); assert.equal(v[0].SessionTypes, 'Fitting');
+  });
+  await test('a visit removed online stays removed on the other device', async () => {
+    const [a, b] = await pair(); await put('appointments/AP-1', { ...ap, Status: 'Cancelled' }); await walk(a); await sleep(400); await a.click('#dlgCancel'); await until('the visit on both', () => b.p.evaluate(() => !!document.querySelector('[data-act=tick]')));
+    await remove(b); await until('it is gone', () => a.p.evaluate(() => !document.querySelector('[data-act=tick]')));
+  });
+  for (const diags of [['Infection of the stump', ''], ['', 'Infection of the stump'], ['First', 'Second']]) await test('both offline, two assessments on one visit: one assessment, no details lost (' + diags.map(x => x || 'empty').join(' + ') + ')', async () => {
+    await put('visits/V-1', { VisitID: 'V-1', NationalID: 'T-000001', VisitDate: day(0), Branch: 'KH', Donor: 'My donor', SessionTypes: '', StaffNames: '', StaffInvolved: '', Notes: '', Status: 'OK', CreatedAt: new Date().toISOString() });
+    const [a, b] = await offPair(); for (const [d, x] of [[a, diags[0]], [b, diags[1]]]) { await d.click('[data-act=tick]'); await sleep(300); await chip(d, 'Assessment'); await sleep(200); await type(d, 'Action', 'Waiting list'); if (x) await type(d, 'Diagnosis', x); assert.equal(await save(d), ''); }
+    await sync(a, b); const as = await seen('assess', 'assessments'); assert.equal(as.length, 1);
+    if (diags.every(Boolean)) { assert.ok(diags.includes(as[0].Diagnosis)); assert.match(as[0].Notes, new RegExp('Also recorded on another device: Diagnosis: ' + diags.find(x => x !== as[0].Diagnosis))); }
+    else assert.equal(as[0].Diagnosis, 'Infection of the stump');
+  });
+  await test('opening a visit offline does not erase what a colleague recorded on it (MHPSS format, outcome)', async () => {
+    const [a, b] = await offPair(true); await walk(a); await sleep(400); await chip(a, 'MHPSS session'); await sleep(200); await chip(a, 'Group'); await chip(a, 'Other'); assert.equal(await save(a), '');
+    await walk(b); await sleep(400); await b.click('#dlgCancel'); await sync(a, b);
+    const v = await seen('visits', 'visits'); assert.equal(v.length, 1); assert.equal(v[0].MHPSSFormat, 'Group'); assert.equal(v[0].SessionTypes, 'MHPSS session'); assert.equal(v[0].VisitOutcome, 'Other');
   });
 } finally { await Promise.all(open.map(b => b.close().catch(() => {}))); srv.close(); emu.kill('SIGINT'); await Promise.race([new Promise(r => emu.on('exit', r)), sleep(10000)]); fs.rmSync(dir, { recursive: true, force: true }); }
