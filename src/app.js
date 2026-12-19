@@ -111,9 +111,48 @@ function render() {
   if (DB.isFresh('config') && !render.up) { const up = P.upgradeConfig(S.cfg); render.up = true; if (up) { DB.saveConfig(up); fillBranch(); } }
   st.fu = followUp();
   const fc = $('#fuCount'); fc.hidden = !st.fu.total; fc.textContent = st.fu.total;
-  const v = VIEWS[st.view] || VIEWS.today;
-  $('#main').innerHTML = v();
+  const html = (VIEWS[st.view] || VIEWS.today)();
+  const main = $('#main'), q0 = main.querySelector('#q'), same = main.dataset.view === st.view;
+  main.dataset.view = st.view;
+  if (same && st.view === 'settings' && boxes().some(b => dirty(b) || b === document.activeElement)) return refreshSettings(html);
+  if (same && q0 && q0 === document.activeElement) return drawAround(q0, html);
+  main.innerHTML = html;
   if (st.view === 'people' && document.activeElement !== $('#gq')) { const q = $('#q'); if (q && !('ontouchstart' in window)) { q.focus(); q.setSelectionRange(q.value.length, q.value.length); } }
+}
+/** Redraw everything except the search box someone is typing in: a new box would close the phone's keyboard and lose the letter being typed. */
+function drawAround(box, html) {
+  const t = document.createElement('template'); t.innerHTML = html;
+  const twin = t.content.querySelector('#q'), all = [...t.content.childNodes], at = all.indexOf(twin);
+  [...box.parentNode.childNodes].forEach(n => { if (n !== box) n.remove(); });
+  box.before(...all.slice(0, at)); box.after(...all.slice(at + 1));
+}
+/* Settings: a change from another device redraws the screen. Boxes with typing that is not saved yet are left alone. */
+const boxes = () => [...$('#main').querySelectorAll('textarea, input, select')];
+const boxKey = b => b.id || b.dataset.list;
+const dirty = b => b.tagName === 'SELECT' ? b.selectedIndex !== Math.max(0, [...b.options].findIndex(o => o.defaultSelected)) : b.value !== b.defaultValue;
+function refreshSettings(html) {
+  const t = document.createElement('template'); t.innerHTML = html;
+  const fresh = new Map([...t.content.querySelectorAll('textarea, input, select')].map(b => [boxKey(b), b]));
+  boxes().forEach(b => { if (b.id !== 'emailsTxt' && !dirty(b) && b !== document.activeElement && fresh.has(boxKey(b))) b.replaceWith(fresh.get(boxKey(b))); });
+}
+const staffText = () => (S.cfg.staff || []).map(s => s.name + ' | ' + s.role).join('\n');
+const typesText = () => lists().SessionTypes.map(t => t + ' | ' + (S.cfg.deptMap[t] || '')).join('\n');
+const listText = k => (lists()[k] || []).join('\n');
+/** The text to save from a Settings box. Not typed in: what is saved now. If someone else changed it meanwhile: a message first; pressing Save again keeps yours. */
+function boxText(b, now, name) {
+  if (!dirty(b)) return now;
+  if (b.defaultValue.trim() !== now.trim() && b.dataset.known !== now) {
+    b.dataset.known = now;
+    throw new P.UserError(name + ': someone else changed this while you were typing. It is now: ' + (now.split('\n').join('; ') || '(empty)') + '. Press Save again to keep yours, or open another tab and come back to see theirs.');
+  }
+  return b.value;
+}
+/** Save settings, then show the saved values in these boxes (typing in other boxes stays). */
+function saveSet(part, bs) {
+  DB.saveConfig(part);
+  bs.forEach(b => { if (b.tagName === 'SELECT') [...b.options].forEach(o => { o.defaultSelected = o.selected; }); else b.defaultValue = b.value; });
+  if (document.activeElement) document.activeElement.blur();
+  render();
 }
 const table = (heads, rowsHtml, empty) => rowsHtml.length
   ? `<div class="tw"><table><thead><tr>${heads.map(h => `<th>${esc(h)}</th>`).join('')}</tr></thead><tbody>${rowsHtml.join('')}</tbody></table></div>`
@@ -326,13 +365,13 @@ const VIEWS = {
     <section><h3>Backup and export</h3><p>Download all data as one Excel file (one sheet per table). Do this every week and keep the file safe.</p>
       <button class="primary" data-act="exportAll">Download all data (Excel)</button></section>
     <section><h3>Staff</h3><p class="muted">One person per line: <b>Name | Role</b>. Roles: ${esc(L.Roles.join(', '))}.</p>
-      <textarea id="staffTxt" rows="8">${esc((S.cfg.staff || []).map(s => s.name + ' | ' + s.role).join('\n'))}</textarea>
+      <textarea id="staffTxt" rows="8">${esc(staffText())}</textarea>
       <button data-act="saveStaff">Save staff</button></section>
     <section><h3>Session types</h3><p class="muted">One per line: <b>Session type | Department</b> (P&amp;O, Rehabilitation or MHPSS). Do not rename "Assessment" or "MHPSS session".</p>
-      <textarea id="typesTxt" rows="10">${esc(L.SessionTypes.map(t => t + ' | ' + (S.cfg.deptMap[t] || '')).join('\n'))}</textarea>
+      <textarea id="typesTxt" rows="10">${esc(typesText())}</textarea>
       <button data-act="saveTypes">Save session types</button></section>
-    <section><h3>Lists</h3><p class="muted">One value per line. One spelling each. Removing a value does not change old rows. Keep <b>${esc(P.FIELD_BRANCH)}</b> in Branch to be asked the governorate.</p>
-      <div class="lists">${editable.map(k => `<label>${esc(NAMES[k] || k)}<textarea data-list="${k}" rows="5">${esc((L[k] || []).join('\n'))}</textarea></label>`).join('')}</div>
+    <section><h3>Lists</h3><p class="muted">One value per line. One spelling each. No commas in Components, Limb or Roles. Removing a value does not change old rows. Keep <b>${esc(P.FIELD_BRANCH)}</b> in Branch to be asked the governorate.</p>
+      <div class="lists">${editable.map(k => `<label>${esc(NAMES[k] || k)}<textarea data-list="${k}" rows="5">${esc(listText(k))}</textarea></label>`).join('')}</div>
       <button data-act="saveLists">Save lists</button></section>
     <section><h3>Numbers and defaults</h3><div class="row wrap filters">
       <label>Flag after days with no visit<input id="setFlag" type="number" value="${esc(S.cfg.settings.FlagDays)}"></label>
@@ -465,7 +504,8 @@ function openForm(title, sub, fields, onSubmit, okLabel) {
       if (f.t === 'keep') return '';
       if (f.t === 'dmy') return `<div class="field"><span>${esc(f.l)}</span><div class="dmy">${[['D', 'Day', 2, 'dd'], ['M', 'Month', 2, 'mm'], ['Y', 'Year', 4, 'yyyy']].map(([k, l, n, ph]) =>
         `<label><small>${l}</small><input name="${f.n + k}" type="text" inputmode="numeric" maxlength="${n}" placeholder="${ph}" value="${esc(vals[f.n + k])}"></label>`).join('')}</div>${f.hint ? `<small class="muted">${esc(f.hint)}</small>` : ''}</div>`;
-      const opts = typeof f.list === 'function' ? f.list(vals) : (Array.isArray(f.list) ? f.list : (lists()[f.list] || []));
+      const opts = typeof f.list === 'function' ? f.list(vals) : (Array.isArray(f.list) ? f.list : (lists()[f.list] || [])).slice();
+      if ((f.t === 'select' || f.t === 'radio') && was[f.n] && !opts.includes(was[f.n])) opts.push(was[f.n]); // an old value that was taken off the list stays visible
       const lab = `<span>${esc(typeof f.l === 'function' ? f.l(vals) : f.l)}${f.req ? ' <i>*</i>' : ''}</span>`;
       let inp;
       if (f.t === 'select') inp = `<select name="${f.n}"><option value=""></option>${opts.map(o => `<option${o === vals[f.n] ? ' selected' : ''}>${esc(o)}</option>`).join('')}</select>`;
@@ -603,12 +643,13 @@ function newVisitDialog() {
   body.innerHTML = `<input id="vq" class="big wide" placeholder="Name, National ID or phone" autocomplete="off" dir="auto"><div id="vres" class="wide"></div>`;
   const draw = () => {
     const q = $('#vq').value.trim();
-    const hits = q.length >= 2 ? P.search(S, q).slice(0, 12) : [];
+    const all = q.length >= 2 ? P.search(S, q) : [], hits = all.slice(0, 12);
     const stOf = id => { try { return P.statusOne(S, id).CurrentStatus; } catch (e) { return ''; } };
     $('#vres').innerHTML = (q.length < 2 ? '<p class="muted">Type at least 2 letters or digits.</p>'
       : hits.length ? hits.map(b => `<div class="vrow"><div class="grow"><b dir="auto">${esc(b.FullName)}</b><br><span class="muted small">ID ${esc(b.NationalID)} · ${esc(b.Phone)} · ${esc(b.Branch)}</span></div>
         ${chip(stOf(b.NationalID))}<button class="primary" data-act="walkin" data-id="${esc(b.NationalID)}">Record now</button><button data-act="addWaiting" data-id="${esc(b.NationalID)}">Add to waiting</button></div>`).join('')
       : '<p class="muted">Nobody found with this name, ID or phone.</p>')
+      + (all.length > hits.length ? `<p class="muted">Showing ${hits.length} of ${all.length}. Type more of the name, or the ID or phone.</p>` : '')
       + `<div class="notfound"><span><b>Not in the list?</b> Register them first. The visit continues right after.</span><button data-act="registerFromVisit">Register new person</button></div>`;
   };
   body.oninput = e => { if (e.target.id === 'vq') draw(); };
@@ -1050,33 +1091,39 @@ const ACT = {
   },
 
   saveStaff: () => {
-    const staff = $('#staffTxt').value.split('\n').map(l => l.split('|').map(x => x.trim())).filter(p => p[0]).map(p => ({ name: p[0], role: p[1] || '' }));
+    const b = $('#staffTxt');
+    const staff = boxText(b, staffText(), 'Staff').split('\n').map(l => l.split('|').map(x => x.trim())).filter(p => p[0]).map(p => ({ name: p[0], role: p[1] || '' }));
     const bad = staff.filter(s => !lists().Roles.includes(s.role));
     if (bad.length) throw new P.UserError('Unknown role for: ' + bad.map(s => s.name).join(', ') + '. Use one of: ' + lists().Roles.join(', '));
-    DB.saveConfig({ staff }); toast('Staff saved');
+    P.noCommas('Staff', staff.map(s => s.name));
+    saveSet({ staff }, [b]); toast('Staff saved');
   },
   saveTypes: () => {
-    const pairs = $('#typesTxt').value.split('\n').map(l => l.split('|').map(x => x.trim())).filter(p => p[0]);
+    const b = $('#typesTxt');
+    const pairs = boxText(b, typesText(), 'Session types').split('\n').map(l => l.split('|').map(x => x.trim())).filter(p => p[0]);
     const bad = pairs.filter(p => !['P&O', 'Rehabilitation', 'MHPSS'].includes(p[1]));
     if (bad.length) throw new P.UserError('Department must be P&O, Rehabilitation or MHPSS for: ' + bad.map(p => p[0]).join(', '));
+    P.noCommas('SessionTypes', pairs.map(p => p[0]));
     const L = Object.assign({}, lists(), { SessionTypes: pairs.map(p => p[0]) });
-    DB.saveConfig({ lists: L, deptMap: Object.fromEntries(pairs) }); toast('Session types saved');
+    saveSet({ lists: L, deptMap: Object.fromEntries(pairs) }, [b]); toast('Session types saved');
   },
   saveLists: () => {
     const L = Object.assign({}, lists());
-    document.querySelectorAll('[data-list]').forEach(t => { L[t.dataset.list] = uniqL(t.value.split('\n').map(x => x.trim()).filter(Boolean)); });
+    const typed = [...document.querySelectorAll('[data-list]')].filter(dirty); // only the lists that were typed in
+    typed.forEach(t => { const k = t.dataset.list; L[k] = uniqL(boxText(t, listText(k), t.parentNode.firstChild.textContent).split('\n').map(x => x.trim()).filter(Boolean)); P.noCommas(k, L[k]); });
     if (!L.Branch.length) throw new P.UserError('Keep at least one branch.');
-    DB.saveConfig({ lists: L }); fillBranch(); toast('Lists saved');
+    saveSet({ lists: L }, typed); fillBranch(); toast('Lists saved');
   },
   saveSettings: () => {
-    DB.saveConfig({ settings: { FlagDays: Number($('#setFlag').value) || 30, ChildAgeUnder: Number($('#setChild').value) || 18, DefaultDonor: $('#setDonor').value, DefaultCenter: $('#setCenter').value } });
+    saveSet({ settings: { FlagDays: Number($('#setFlag').value) || 30, ChildAgeUnder: Number($('#setChild').value) || 18, DefaultDonor: $('#setDonor').value, DefaultCenter: $('#setCenter').value } }, ['#setFlag', '#setChild', '#setDonor', '#setCenter'].map(x => $(x)));
     toast('Saved');
   },
   saveEmails: () => {
     const e = uniqL($('#emailsTxt').value.split(/[\s,;]+/).map(x => x.trim().toLowerCase()).filter(x => x.includes('@')));
     if (!e.length) throw new P.UserError('Write at least one email.');
     toast('Saving users…');
-    DB.saveAccess(e).then(() => toast('Users saved: ' + e.length + ' email(s). They can sign in now.'))
+    const b = $('#emailsTxt'); const sent = b.value;
+    DB.saveAccess(e).then(() => { b.defaultValue = sent; toast('Users saved: ' + e.length + ' email(s). They can sign in now.'); })
       .catch(err => toast(err.code === 'permission-denied' ? 'Not saved: only the admin (the email in the Firebase rules) can change users.' : 'Not saved: ' + (err.code || err.message), true));
   }
 };
@@ -1084,6 +1131,8 @@ document.addEventListener('input', e => {
   if (e.target.id === 'q') { st.q = e.target.value; render(); }
   if (e.target.id === 'gq') { st.q = e.target.value; if (st.view !== 'people') go('people'); else render(); }
 });
+// Detailed report: remember the choices, so a change from another device does not reset them
+document.addEventListener('change', e => { const f = e.target.closest('#repForm'); if (f) st.repF = Object.fromEntries(new FormData(f).entries()); });
 document.addEventListener('submit', e => e.preventDefault());
 // filter rows: any change redraws the list
 document.addEventListener('change', e => {
@@ -1100,7 +1149,7 @@ document.addEventListener('change', e => {
 // fill the users box when Settings opens
 new MutationObserver(() => {
   const t = $('#emailsTxt');
-  if (t && !t.dataset.loaded) { t.dataset.loaded = '1'; const un = DB.watchAccess(list => { t.placeholder = list === null ? 'Only the admin can see this list.' : 'one email per line'; if (list) t.value = list.join('\n'); un && un(); }); }
+  if (t && !t.dataset.loaded) { t.dataset.loaded = '1'; const un = DB.watchAccess(list => { t.placeholder = list === null ? 'Only the admin can see this list.' : 'one email per line'; if (list) t.defaultValue = list.join('\n'); un && un(); }); }
 }).observe($('#main'), { childList: true });
 
 /** One list → Excel (the rows as shown on screen, with the filters applied). */

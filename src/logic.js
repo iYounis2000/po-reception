@@ -7,7 +7,7 @@
  *        · calculated fields are never typed.
  */
 
-export const APP_VERSION = '4.3.5';
+export const APP_VERSION = '4.3.6';
 export const TZ = 'Asia/Gaza';
 
 /* ───────────── Collections (one per table) ───────────── */
@@ -195,10 +195,18 @@ const L = S => S.cfg.lists;
 const setting = (S, k) => (S.cfg.settings && !blank(S.cfg.settings[k])) ? S.cfg.settings[k] : DEFAULT_SETTINGS[k];
 export const staffRole = S => Object.fromEntries((S.cfg.staff || []).map(s => [s.name, s.role]));
 
-function checkList(S, listName, value, label) {
+/** Lists of which a row can hold several values, saved as "a, b". A comma inside one of these values would split it, so Settings refuses it. */
+export const MULTI = { Staff: 'Staff', SessionTypes: 'Session types', Components: 'Components', Limb: 'Limb', Roles: 'Roles' };
+export function noCommas(listName, values) {
+  const bad = MULTI[listName] && values.find(v => v.includes(','));
+  if (bad) err(MULTI[listName] + ': "' + bad + '" has a comma, which would split it in two. Write it without the comma.');
+}
+/** The value must be in the list. kept = what the row already has: a value that was taken off the list (former staff, an old donor) may stay on its old rows. */
+function checkList(S, listName, value, label, kept) {
   if (blank(value)) return;
   const list = (listName === 'Staff' ? (S.cfg.staff || []).map(s => s.name) : L(S)[listName]) || [];
-  asList(value).forEach(v => { if (!list.includes(v)) err((label || listName) + ': "' + v + '" is not in the lists. Add it in Settings → Lists.'); });
+  const old = [].concat(kept ?? []).flatMap(k => MULTI[listName] ? asList(k) : [String(k).trim()]);
+  (Array.isArray(value) || MULTI[listName] ? asList(value) : [String(value).trim()]).forEach(v => { if (!list.includes(v) && !old.includes(v)) err((label || listName) + ': "' + v + '" is not in the lists. Add it in Settings → Lists.'); });
 }
 
 export function department(S, types) {
@@ -304,19 +312,20 @@ export function limbGroup(limbs) {
   if (arms === 2 && !legs) return 'Both arms';
   return limbs.length + ' limbs (arm and leg)';
 }
-function validateLimbs(S, limbs) {
+function validateLimbs(S, limbs, was) {
   if (!Array.isArray(limbs)) err('Limbs must be a list.');
   const seen = new Set();
   return limbs.map(x => {
     const l = {};
     LIMB_FIELDS.forEach(f => { l[f] = String(x[f] ?? '').trim(); });
     if (!l.Limb) err('Choose which limb.');
-    checkList(S, 'Limb', l.Limb, 'Limb');
+    const old = (was || []).find(o => o.Limb === l.Limb) || {};
+    checkList(S, 'Limb', l.Limb, 'Limb', old.Limb);
     if (seen.has(l.Limb)) err(l.Limb + ' is entered twice.');
     seen.add(l.Limb);
     if ('Condition' in x && !('CauseDetail' in x)) Object.assign(l, causeFrom(x.Condition, x.Cause));
     // Cause of injury: a value from the list (an old value no longer in the list is kept as it is)
-    if (l.Level && !levelList(S, l.Limb).includes(l.Level)) err(l.Limb + ': "' + l.Level + '" is not ' + (isArm(l.Limb) ? 'an arm' : 'a leg') + ' level.');
+    if (l.Level && l.Level !== old.Level && !levelList(S, l.Limb).includes(l.Level)) err(l.Limb + ': "' + l.Level + '" is not ' + (isArm(l.Limb) ? 'an arm' : 'a leg') + ' level.');
     if (l.AmputationDate) {
       l.AmputationDate = ymd(l.AmputationDate);
       if (!isYmd(l.AmputationDate)) err(l.Limb + ': date of amputation is not a valid date.');
@@ -344,6 +353,7 @@ const nowIso = () => new Date().toISOString();
 export function findBen(S, id) { const b = S.bens.get(normId(id)); return b && b.Status !== 'Moved' ? b : null; }
 function requireBen(S, id) { return findBen(S, id) || err('No person with ID ' + id + '. Register them first.'); }
 
+/** Everyone who matches: the screen decides how many to show, and says so. */
 export function search(S, q) {
   q = String(q || '').trim();
   if (q.length < 2) return [];
@@ -351,14 +361,15 @@ export function search(S, q) {
   const nq = normName(q), dq = q.replace(/\D/g, '');
   return rows(S, 'bens').filter(b => b.Status !== 'Moved').filter(r => digits
     ? (r.NationalID.includes(q.toUpperCase()) || (dq.length >= 3 && String(r.Phone || '').replace(/\D/g, '').includes(dq)))
-    : normName(r.FullName).includes(nq)).slice(0, 30);
+    : normName(r.FullName).includes(nq));
 }
 
-function validateBen(S, r) {
-  checkList(S, 'Gender', r.Gender);
-  if (r.Limbs !== undefined) { r.Limbs = validateLimbs(S, r.Limbs); r.LimbSummary = limbText(r.Limbs); }
-  checkList(S, 'Branch', r.Branch);
-  if (r.Branch === FIELD_BRANCH) { if (blank(r.Governorate)) err('In the field: choose the governorate.'); checkList(S, 'Governorate', r.Governorate); }
+function validateBen(S, r, was) {
+  was = was || {};
+  checkList(S, 'Gender', r.Gender, '', was.Gender);
+  if (r.Limbs !== undefined) { r.Limbs = validateLimbs(S, r.Limbs, was.Limbs); r.LimbSummary = limbText(r.Limbs); }
+  checkList(S, 'Branch', r.Branch, '', was.Branch);
+  if (r.Branch === FIELD_BRANCH) { if (blank(r.Governorate)) err('In the field: choose the governorate.'); checkList(S, 'Governorate', r.Governorate, '', was.Governorate); }
   else if (r.Branch) r.Governorate = '';
   checkList(S, 'YesNo', r.GeneralAssessmentInSurveyCTO, 'General assessment in SurveyCTO');
   if (r.BirthYear && !/^(19|20)\d{2}$/.test(String(r.BirthYear))) err('Birth year must be 4 digits.');
@@ -410,7 +421,7 @@ export function updateBen(S, id, changes) {
   if (!Array.isArray(merged.Limbs)) merged.Limbs = limbsOf(b); // old one-side records become limb records
   ['AmputationLevel', 'Side', 'Cause', 'AmputationDate', 'HospitalName'].forEach(k => { delete merged[k]; });
   if ('DateOfBirth' in ch && blank(ch.DateOfBirth) && !('BirthYear' in ch)) merged.BirthYear = b.DateOfBirth ? '' : b.BirthYear;
-  validateBen(S, merged);
+  validateBen(S, merged, Object.assign({}, b, { Limbs: limbsOf(b) }));
   const demoChanged = ['Gender', 'DateOfBirth', 'BirthYear'].some(k => String(merged[k] || '') !== String(b[k] || ''));
   if (demoChanged) { const age = ageAt(merged, b.RegDate); merged.AgeAtReg = age; merged.AgeGroupAtReg = ageGroup(S, age); }
   merged.RecordStatus = missingFields(merged).length ? 'Incomplete' : 'Complete';
@@ -445,8 +456,8 @@ export function addVisit(S, v) {
     if (hasWork(v)) { const c = completeVisit(withRow(S, 'visits', cur), same.VisitID, v); writes.push(...c.writes); }
     return { writes, result: same.VisitID };
   }
-  const branch = v.Branch || b.Branch;
-  checkList(S, 'Branch', branch); checkList(S, 'Phase', v.Phase, 'Prosthesis type');
+  const branch = v.Branch || b.Branch, from = S.appts.get(v.LinkedApptID) || {};
+  checkList(S, 'Branch', branch, '', [b.Branch, from.Branch]); checkList(S, 'Phase', v.Phase, 'Prosthesis type', from.Phase);
   const visitId = newId('V', date, x => S.visits.has(x));
   const row = Object.assign({
     VisitID: visitId, NationalID: b.NationalID, VisitDate: date, Branch: branch,
@@ -471,17 +482,17 @@ export function completeVisit(S, visitId, d) {
   const types = uniq(asList(v.SessionTypes).filter(t => t !== 'Assessment' || hasLiveA).concat(asList(d.SessionTypes)));
   const work = d.work && d.work.WorkType ? d.work : null;
   const hadWork = rows(S, 'work').some(w => isLive(w) && w.LinkedVisitID === visitId);
-  if (d.VisitOutcome) checkList(S, 'VisitOutcome', d.VisitOutcome, 'Visit outcome');
+  if (d.VisitOutcome) checkList(S, 'VisitOutcome', d.VisitOutcome, 'Visit outcome', v.VisitOutcome);
   if (!types.length && !work && !hadWork && !d.VisitOutcome && !v.VisitOutcome) err('Tick what happened (a session type or device work), or choose the visit outcome.');
-  checkList(S, 'SessionTypes', types, 'Session type');
-  checkList(S, 'Staff', asList(d.StaffNames), 'Staff');
-  checkList(S, 'Roles', asList(d.StaffInvolved), 'Staff role');
+  checkList(S, 'SessionTypes', types, 'Session type', v.SessionTypes);
+  checkList(S, 'Staff', asList(d.StaffNames), 'Staff', v.StaffNames);
+  checkList(S, 'Roles', asList(d.StaffInvolved), 'Staff role', v.StaffInvolved);
   const names = uniq(asList(v.StaffNames).concat(asList(d.StaffNames)));
   const roleOf = staffRole(S);
   const roles = uniq(asList(v.StaffInvolved).concat(asList(d.StaffInvolved)).concat(names.map(n => roleOf[n]).filter(Boolean)));
   let fmt = '';
-  if (types.includes('MHPSS session')) { fmt = d.MHPSSFormat || v.MHPSSFormat || 'Individual'; checkList(S, 'MHPSSFormat', fmt, 'MHPSS format'); }
-  checkList(S, 'Donor', d.Donor); checkList(S, 'Phase', d.Phase, 'Prosthesis type');
+  if (types.includes('MHPSS session')) { fmt = d.MHPSSFormat || v.MHPSSFormat || 'Individual'; checkList(S, 'MHPSSFormat', fmt, 'MHPSS format', v.MHPSSFormat); }
+  checkList(S, 'Donor', d.Donor, '', v.Donor); checkList(S, 'Phase', d.Phase, 'Prosthesis type', v.Phase);
   const nv = Object.assign({}, v, {
     SessionTypes: types.join(', '), StaffInvolved: roles.join(', '), StaffNames: names.join(', '), MHPSSFormat: fmt,
     Department: department(S, types) || (work || hadWork ? 'P&O' : '')
@@ -498,7 +509,7 @@ export function completeVisit(S, visitId, d) {
     const w = addDeviceWork(S, Object.assign({}, work, {
       NationalID: v.NationalID, WorkDate: v.VisitDate, Branch: v.Branch, Donor: nv.Donor,
       Phase: work.Phase || nv.Phase, LinkedVisitID: visitId
-    }));
+    }), v);
     writes.push(...w.writes); workId = w.result; workIds = w.ids;
   }
   if (types.includes('Assessment')) {
@@ -562,7 +573,7 @@ export function addAppointment(S, a) {
   if (date < today()) err('The appointment date is in the past.');
   if (!a.Purpose) err('Choose the purpose.');
   checkList(S, 'ApptPurpose', a.Purpose, 'Purpose'); checkList(S, 'ApptSlot', a.ApptSlot, 'Time'); checkList(S, 'Phase', a.Phase, 'Prosthesis type');
-  const branch = a.Branch || b.Branch; checkList(S, 'Branch', branch);
+  const branch = a.Branch || b.Branch; checkList(S, 'Branch', branch, '', b.Branch);
   if (rows(S, 'appts').some(r => r.NationalID === b.NationalID && r.ApptDate === date && r.Status === 'Scheduled'))
     err(b.FullName + ' already has an appointment on ' + date + '.');
   const id = newId('AP', date, x => S.appts.has(x));
@@ -590,8 +601,8 @@ export function updateAppointment(S, apptId, a) {
   if (!isYmd(date)) err('Choose the appointment date.');
   if (date < today()) err('The appointment date is in the past.');
   if (!a.Purpose) err('Choose the purpose.');
-  checkList(S, 'ApptPurpose', a.Purpose, 'Purpose'); checkList(S, 'ApptSlot', a.ApptSlot, 'Time'); checkList(S, 'Phase', a.Phase, 'Prosthesis type');
-  const branch = a.Branch || ap.Branch || b.Branch; checkList(S, 'Branch', branch);
+  checkList(S, 'ApptPurpose', a.Purpose, 'Purpose', ap.Purpose); checkList(S, 'ApptSlot', a.ApptSlot, 'Time', ap.ApptSlot); checkList(S, 'Phase', a.Phase, 'Prosthesis type', ap.Phase);
+  const branch = a.Branch || ap.Branch || b.Branch; checkList(S, 'Branch', branch, '', [ap.Branch, b.Branch]);
   if (rows(S, 'appts').some(r => r.ApptID !== apptId && r.NationalID === b.NationalID && r.ApptDate === date && r.Status === 'Scheduled'))
     err(b.FullName + ' already has another appointment on ' + date + '.');
   const moved = date !== ap.ApptDate;
@@ -629,11 +640,11 @@ export function noShowWrites(S) {
 
 /* ── Device work ── */
 const limbWork = t => isNewProsthesis(t) || isRepairType(t) || isMaintType(t); // must say which limb when the person's limbs are recorded
-export function addDeviceWork(S, w) {
-  const b = requireBen(S, w.NationalID);
+export function addDeviceWork(S, w, visit) {
+  const b = requireBen(S, w.NationalID), from = visit || {};
   if (!w.WorkType) err('Choose the work type.');
   checkList(S, 'WorkType', w.WorkType, 'Work type'); checkList(S, 'DeviceSource', w.DeviceSource, 'Device source');
-  checkList(S, 'Donor', w.Donor); checkList(S, 'Branch', w.Branch); checkList(S, 'Phase', w.Phase, 'Prosthesis type'); checkList(S, 'Staff', w.DoneBy, 'Done by');
+  checkList(S, 'Donor', w.Donor, '', from.Donor); checkList(S, 'Branch', w.Branch, '', [b.Branch, from.Branch]); checkList(S, 'Phase', w.Phase, 'Prosthesis type', from.Phase); checkList(S, 'Staff', w.DoneBy, 'Done by');
   const phase = phaseOfType(w.WorkType) || w.Phase || '';
   if (w.WorkType === 'New prosthesis' && !phase) err('New prosthesis: choose Temporary or Definitive.');
   const comps = asList(w.Components);
@@ -670,9 +681,9 @@ export function updateDeviceWork(S, workId, w) {
   if (!isLive(r)) err('This device work is voided.');
   const b = requireBen(S, r.NationalID);
   if (!w.WorkType) err('Choose the work type.');
-  checkList(S, 'WorkType', w.WorkType, 'Work type'); checkList(S, 'DeviceSource', w.DeviceSource, 'Device source');
-  checkList(S, 'Donor', w.Donor); checkList(S, 'Branch', w.Branch); checkList(S, 'Phase', w.Phase, 'Prosthesis type'); checkList(S, 'Staff', w.DoneBy, 'Done by');
-  const comps = asList(w.Components); checkList(S, 'Components', comps, 'Component');
+  checkList(S, 'WorkType', w.WorkType, 'Work type', r.WorkType); checkList(S, 'DeviceSource', w.DeviceSource, 'Device source', r.DeviceSource);
+  checkList(S, 'Donor', w.Donor, '', r.Donor); checkList(S, 'Branch', w.Branch, '', r.Branch); checkList(S, 'Phase', w.Phase, 'Prosthesis type', r.Phase); checkList(S, 'Staff', w.DoneBy, 'Done by', r.DoneBy);
+  const comps = asList(w.Components); checkList(S, 'Components', comps, 'Component', r.Components);
   const date = ymd(w.WorkDate || r.WorkDate);
   if (!isYmd(date)) err('Date is not valid.');
   if (date > today()) err('Device work cannot be in the future.');
@@ -699,22 +710,29 @@ const diff = (a, b) => Object.keys(b).filter(k => !['UpdatedAt', 'LimbLevels', '
 function liveRow(S, k, id) { const r = S[k].get(id) || err(EVENTS[k].label + ' not found.'); if (!isLive(r)) err('This ' + EVENTS[k].label.toLowerCase() + ' is voided.'); return r; }
 function pastDate(v, label) { const d = ymd(v); if (!isYmd(d) || !realDate(d)) err(label + ': date is not valid.'); if (d > today()) err(label + ' cannot be in the future.'); return d; }
 
+/** The roles on a visit after its staff were edited: the roles of the staff now, and the saved roles that did not come from someone who was taken off.
+ *  With former staff on the visit (their role is not known any more) all saved roles stay. */
+function rolesAfter(S, v, names) {
+  const roleOf = staffRole(S), now = names.map(n => roleOf[n]).filter(Boolean);
+  const gone = names.every(n => roleOf[n]) ? asList(v.StaffNames).filter(n => !names.includes(n)).map(n => roleOf[n]) : [];
+  return uniq(asList(v.StaffInvolved).filter(r => !gone.includes(r)).concat(now));
+}
 /** Visit: date, branch, what was done, staff, MHPSS format, donor, prosthesis type, outcome, notes. A new date moves its assessment and device work too. */
 export function updateVisit(S, id, d) {
   const v = liveRow(S, 'visits', id);
   const b = requireBen(S, v.NationalID);
   const date = pastDate(d.VisitDate || v.VisitDate, 'Visit');
   if (date !== v.VisitDate && rows(S, 'visits').some(x => x.VisitID !== id && isLive(x) && x.NationalID === v.NationalID && x.VisitDate === date)) err(b.FullName + ' already has a visit on ' + date + '.');
-  const types = uniq(asList(d.SessionTypes)); checkList(S, 'SessionTypes', types, 'Session type');
-  const names = uniq(asList(d.StaffNames)); checkList(S, 'Staff', names, 'Staff');
-  checkList(S, 'Branch', d.Branch); checkList(S, 'Donor', d.Donor); checkList(S, 'Phase', d.Phase, 'Prosthesis type'); checkList(S, 'VisitOutcome', d.VisitOutcome, 'Visit outcome');
-  const roleOf = staffRole(S);
+  const types = uniq(asList(d.SessionTypes)); checkList(S, 'SessionTypes', types, 'Session type', v.SessionTypes);
+  const names = uniq(asList(d.StaffNames)); checkList(S, 'Staff', names, 'Staff', v.StaffNames);
+  checkList(S, 'Branch', d.Branch, '', v.Branch); checkList(S, 'Donor', d.Donor, '', v.Donor); checkList(S, 'Phase', d.Phase, 'Prosthesis type', v.Phase); checkList(S, 'VisitOutcome', d.VisitOutcome, 'Visit outcome', v.VisitOutcome);
+  const roles = rolesAfter(S, v, names);
   const hasWork = rows(S, 'work').some(w => isLive(w) && w.LinkedVisitID === id);
   if (!types.includes('Assessment') && rows(S, 'assess').some(a => isLive(a) && a.VisitID === id)) err('This visit has an assessment. Void the assessment first if Assessment was ticked by mistake.');
   let fmt = '';
-  if (types.includes('MHPSS session')) { fmt = d.MHPSSFormat || v.MHPSSFormat || 'Individual'; checkList(S, 'MHPSSFormat', fmt, 'MHPSS format'); }
+  if (types.includes('MHPSS session')) { fmt = d.MHPSSFormat || v.MHPSSFormat || 'Individual'; checkList(S, 'MHPSSFormat', fmt, 'MHPSS format', v.MHPSSFormat); }
   const nv = Object.assign({}, v, { VisitDate: date, Branch: d.Branch || v.Branch, SessionTypes: types.join(', '), StaffNames: names.join(', '),
-    StaffInvolved: uniq(names.map(n => roleOf[n]).filter(Boolean).concat(asList(d.StaffInvolved))).join(', '), MHPSSFormat: fmt,
+    StaffInvolved: roles.join(', '), MHPSSFormat: fmt,
     Department: department(S, types) || (hasWork ? 'P&O' : ''), Donor: d.Donor || v.Donor, Phase: d.Phase || '', VisitOutcome: d.VisitOutcome || '', Notes: d.Notes || '', UpdatedAt: nowIso() }, demo(S, b, date));
   if (nv.VisitOutcome && !v.VisitOutcome) nv.OutcomeAt = nowIso();
   const writes = [[COLL.visits, id, nv]];
@@ -730,12 +748,12 @@ export function updateAssessment(S, id, a) {
   const r = liveRow(S, 'assess', id);
   const b = requireBen(S, r.NationalID);
   if (!a.Action) err('Choose the Action (the decision after the assessment).');
-  checkList(S, 'AssessAction', a.Action, 'Action'); checkList(S, 'AssessOutcome', a.AssessOutcome, 'Outcome');
-  checkList(S, 'Staff', a.AssessedBy, 'Assessed by'); checkList(S, 'Staff', a.Physio, 'Physio'); checkList(S, 'SurgeryType', a.SurgeryType, 'Surgery type');
+  checkList(S, 'AssessAction', a.Action, 'Action', r.Action); checkList(S, 'AssessOutcome', a.AssessOutcome, 'Outcome', r.AssessOutcome);
+  checkList(S, 'Staff', a.AssessedBy, 'Assessed by', r.AssessedBy); checkList(S, 'Staff', a.Physio, 'Physio', r.Physio); checkList(S, 'SurgeryType', a.SurgeryType, 'Surgery type', r.SurgeryType);
   const mine = limbsOf(b).map(l => l.Limb);
   const levels = (Array.isArray(a.LimbLevels) ? a.LimbLevels : []).filter(x => x && x.Level).map(x => {
     if (!mine.includes(x.Limb)) err(x.Limb + ' is not one of this person\'s limbs.');
-    if (!levelList(S, x.Limb).includes(x.Level)) err(x.Limb + ': "' + x.Level + '" is not in the level list.');
+    if (!levelList(S, x.Limb).includes(x.Level) && !(r.LimbLevels || []).some(o => o.Limb === x.Limb && o.Level === x.Level)) err(x.Limb + ': "' + x.Level + '" is not in the level list.');
     return { Limb: x.Limb, Level: x.Level };
   });
   const sLimbs = asList(a.SurgeryLimbs);
@@ -750,7 +768,7 @@ export function updateAssessment(S, id, a) {
 export function updatePastAppointment(S, id, a) {
   const ap = S.appts.get(id) || err('Appointment not found.');
   if (ap.Status === 'Voided') err('This appointment is voided.');
-  checkList(S, 'ApptPurpose', a.Purpose, 'Purpose'); checkList(S, 'ApptSlot', a.ApptSlot, 'Time');
+  checkList(S, 'ApptPurpose', a.Purpose, 'Purpose', ap.Purpose); checkList(S, 'ApptSlot', a.ApptSlot, 'Time', ap.ApptSlot);
   let status = ap.Status;
   if (a.Status && a.Status !== ap.Status) {
     if (!['No-show', 'Cancelled'].includes(ap.Status) || !['No-show', 'Cancelled'].includes(a.Status)) err('Only No-show and Cancelled can be swapped. Attended comes from the visit.');
@@ -763,7 +781,7 @@ export function updatePastAppointment(S, id, a) {
 export function updateDocument(S, id, d) {
   const r = liveRow(S, 'docs', id);
   if (!d.DocType) err('Choose the document type.');
-  checkList(S, 'DocType', d.DocType, 'Document type');
+  checkList(S, 'DocType', d.DocType, 'Document type', r.DocType);
   if (!String(d.FileURL || '').trim()) err('Paste the link to the file.');
   const nr = Object.assign({}, r, { DocType: d.DocType, DocDate: pastDate(d.DocDate || r.DocDate, 'Document'), FileName: d.FileName || '', FileURL: String(d.FileURL).trim(), Notes: d.Notes || '', UpdatedAt: nowIso() });
   return { writes: [[COLL.docs, id, nr]], result: diff(r, nr) };
@@ -772,7 +790,7 @@ export function updateDocument(S, id, d) {
 export function updateClosure(S, id, c) {
   const r = liveRow(S, 'closures', id);
   if (!c.Reason) err('Choose the discharge reason.');
-  checkList(S, 'ClosureReason', c.Reason, 'Reason');
+  checkList(S, 'ClosureReason', c.Reason, 'Reason', r.Reason);
   const nr = Object.assign({}, r, { ClosureDate: pastDate(c.ClosureDate || r.ClosureDate, 'Discharge'), Reason: c.Reason, Notes: c.Notes || '', UpdatedAt: nowIso() });
   return { writes: [[COLL.closures, id, nr]], result: diff(r, nr) };
 }
@@ -805,7 +823,7 @@ export function updateReferral(S, refId, d) {
   const r = S.refs.get(refId) || err('Referral not found.');
   if (!isLive(r)) err('This referral is voided.');
   if (!d.Direction || !String(d.Organization || '').trim()) err('Direction and organization are required.');
-  checkList(S, 'RefDirection', d.Direction, 'Direction'); checkList(S, 'RefOutcome', d.Outcome || 'Pending', 'Outcome'); checkList(S, 'YesNo', d.InSurveyCTO);
+  checkList(S, 'RefDirection', d.Direction, 'Direction'); checkList(S, 'RefOutcome', d.Outcome || 'Pending', 'Outcome', r.Outcome); checkList(S, 'YesNo', d.InSurveyCTO);
   const date = ymd(d.RefDate || r.RefDate);
   if (!isYmd(date)) err('Referral date is not valid.');
   const out = d.Outcome || 'Pending';
@@ -846,7 +864,7 @@ export function addClosure(S, c) {
   const b = requireBen(S, c.NationalID);
   if (!c.Reason) err('Choose the discharge reason.');
   checkList(S, 'ClosureReason', c.Reason, 'Reason');
-  const date = ymd(c.ClosureDate || today());
+  const date = pastDate(c.ClosureDate || today(), 'Discharge');
   const id = newId('C', date, x => S.closures.has(x));
   return { writes: [[COLL.closures, id, { ClosureID: id, NationalID: b.NationalID, ClosureDate: date, Reason: c.Reason, Notes: c.Notes || '', Status: 'OK', CreatedAt: nowIso() }]], result: id };
 }
@@ -855,7 +873,7 @@ export function addDocument(S, d) {
   if (!d.DocType) err('Choose the document type.');
   checkList(S, 'DocType', d.DocType, 'Document type');
   if (!String(d.FileURL || '').trim()) err('Paste the link to the file (for example the Google Drive link).');
-  const date = ymd(d.DocDate || today());
+  const date = pastDate(d.DocDate || today(), 'Document');
   const id = newId('D', date, x => S.docs.has(x));
   return { writes: [[COLL.docs, id, { DocID: id, NationalID: b.NationalID, DocDate: date, DocType: d.DocType, FileName: d.FileName || '', FileURL: String(d.FileURL).trim(), Notes: d.Notes || '', Status: 'OK', CreatedAt: nowIso() }]], result: id };
 }
@@ -1026,6 +1044,11 @@ export function statusSummary(S) {
 }
 
 /* ───────────── Reports ───────────── */
+/** The values to count: sessions and components hold several ("a, b"); any other field is one value, also when it has a comma in it. */
+function valuesOf(row, key, none) {
+  const v = typeof key === 'function' ? key(row) : row[key];
+  return key === 'SessionTypes' || key === 'Components' ? asList(v || none) : [String(v || none)];
+}
 export function report(S, f) {
   f = f || {};
   const from = ymd(f.from), to = ymd(f.to);
@@ -1034,10 +1057,14 @@ export function report(S, f) {
   const inR = d => d >= from && d <= to;
   const match = r => (!f.branch || r.Branch === f.branch) && (!f.phase || r.Phase === f.phase) && (!f.donor || r.Donor === f.donor) &&
     (!f.gender || r.Gender === f.gender) && (!f.ageGroup || r.AgeGroup === f.ageGroup);
+  // rows without their own branch, gender and age: the person's branch (as in the Records tab and the Dashboard), their age on that day
+  const matchBen = (id, day) => { const b = S.bens.get(id) || {}; return (!f.branch || b.Branch === f.branch) && matchGA(b, day); };
+  const matchGA = (b, day) => { if (!f.gender && !f.ageGroup) return true; const d = demo(S, b, day); return (!f.gender || d.Gender === f.gender) && (!f.ageGroup || d.AgeGroup === f.ageGroup); };
+  const noPD = f.phase || f.donor ? 'The prosthesis type and donor filters do not apply here.' : '';
   const ga = r => (r.Gender || 'Gender unknown') + ' · ' + (r.AgeGroup || 'age unknown');
   const count = (arr, key) => {
     const o = {};
-    arr.forEach(x => { const k = typeof key === 'function' ? key(x) : x[key]; asList(k || '(blank)').forEach(v => { o[v] = (o[v] || 0) + 1; }); });
+    arr.forEach(x => valuesOf(x, key, '(blank)').forEach(v => { o[v] = (o[v] || 0) + 1; }));
     return Object.keys(o).sort((a, b) => o[b] - o[a]).map(k => [k, o[k]]);
   };
   const out = [];
@@ -1080,13 +1107,14 @@ export function report(S, f) {
 
   const firstNew = {};
   workAll.filter(w => isNewProsthesis(w.WorkType) && (w.DeviceSource || 'HI') === 'HI')
-    .forEach(w => { if (!firstNew[w.NationalID] || w.WorkDate < firstNew[w.NationalID]) firstNew[w.NationalID] = w.WorkDate; });
-  const fu = visits.filter(v => firstNew[v.NationalID] && v.VisitDate > firstNew[v.NationalID]).length;
+    .forEach(w => { if (!firstNew[w.NationalID] || w.WorkDate < firstNew[w.NationalID].WorkDate) firstNew[w.NationalID] = w; });
+  const fu = visits.filter(v => firstNew[v.NationalID] && v.VisitDate > firstNew[v.NationalID].WorkDate).length;
   const waits = [];
   Object.keys(firstNew).forEach(id => {
-    if (!inR(firstNew[id])) return;
-    const before = assessAll.filter(a => a.NationalID === id && a.AssessDate <= firstNew[id]).map(a => a.AssessDate).sort();
-    if (before.length) waits.push(daysBetween(before[before.length - 1], firstNew[id]));
+    const day = firstNew[id].WorkDate;
+    if (!inR(day) || !match(firstNew[id])) return;
+    const before = assessAll.filter(a => a.NationalID === id && a.AssessDate <= day).map(a => a.AssessDate).sort();
+    if (before.length) waits.push(daysBetween(before[before.length - 1], day));
   });
   sec('Follow-up & waiting', [['Follow-up visits (after first HI prosthesis)', fu], ['First prostheses delivered in period (with an assessment before)', waits.length],
     ['Average waiting days (latest assessment → delivery)', waits.length ? Math.round(waits.reduce((a, b) => a + b, 0) / waits.length) : ''],
@@ -1114,15 +1142,15 @@ export function report(S, f) {
   sec('Components used', count(work.filter(w => w.Components), 'Components'));
   sec('Certificates', [['Archived', work.filter(w => w.CertificateArchived === true).length], ['Not archived', work.filter(w => w.CertificateArchived !== true).length]]);
 
-  const appts = rows(S, 'appts').filter(a => a.Status !== 'Voided' && inR(a.ApptDate) && (!f.branch || a.Branch === f.branch) && (!f.phase || a.Phase === f.phase));
+  const appts = rows(S, 'appts').filter(a => a.Status !== 'Voided' && inR(a.ApptDate) && (!f.branch || a.Branch === f.branch) && (!f.phase || a.Phase === f.phase) && matchGA(S.bens.get(a.NationalID) || {}, a.ApptDate));
   const att = appts.filter(a => a.Status === 'Attended').length, ns = appts.filter(a => a.Status === 'No-show').length;
   sec('Appointments', [['Attended', att], ['No-show', ns], ['Cancelled', appts.filter(a => a.Status === 'Cancelled').length],
-    ['No-show rate', att + ns ? Math.round(ns / (att + ns) * 100) + '%' : ''], ['Walk-in visits (not in the rate)', visits.length - booked]]);
+    ['No-show rate', att + ns ? Math.round(ns / (att + ns) * 100) + '%' : ''], ['Walk-in visits (not in the rate)', visits.length - booked]], f.donor ? 'The donor filter does not apply to appointments.' : '');
 
-  const refs = rows(S, 'refs').filter(r => isLive(r) && inR(r.RefDate));
-  sec('Referrals made', count(refs, 'Direction'));
-  sec('Referral outcomes', count(refs, 'Outcome'));
-  sec('Discharges by reason', count(rows(S, 'closures').filter(c => isLive(c) && inR(c.ClosureDate)), 'Reason'));
+  const refs = rows(S, 'refs').filter(r => isLive(r) && inR(r.RefDate) && matchBen(r.NationalID, r.RefDate));
+  sec('Referrals made', count(refs, 'Direction'), noPD);
+  sec('Referral outcomes', count(refs, 'Outcome'), noPD);
+  sec('Discharges by reason', count(rows(S, 'closures').filter(c => isLive(c) && inR(c.ClosureDate) && matchBen(c.NationalID, c.ClosureDate)), 'Reason'), noPD);
   const o = {};
   visits.forEach(v => { const k = v.Donor || '(blank)'; o[k] = o[k] || [0, 0]; o[k][0]++; });
   work.forEach(w => { const k = w.Donor || '(blank)'; o[k] = o[k] || [0, 0]; o[k][1]++; });
@@ -1170,7 +1198,7 @@ export function dashboard(S, f) {
   const inR = d => d >= from && d <= to;
   const br = r => !f.branch || r.Branch === f.branch;
   const benBr = id => !f.branch || (S.bens.get(id) || {}).Branch === f.branch;
-  const tally = (arr, key) => { const o = {}; arr.forEach(x => asList((typeof key === 'function' ? key(x) : x[key]) || '(not recorded)').forEach(v => { o[v] = (o[v] || 0) + 1; })); return Object.entries(o).sort((a, b) => b[1] - a[1]); };
+  const tally = (arr, key) => { const o = {}; arr.forEach(x => valuesOf(x, key, '(not recorded)').forEach(v => { o[v] = (o[v] || 0) + 1; })); return Object.entries(o).sort((a, b) => b[1] - a[1]); };
   const bens = rows(S, 'bens').filter(b => b.Status !== 'Moved' && br(b));
   const visitsAll = rows(S, 'visits').filter(r => isLive(r) && br(r));
   const visits = visitsAll.filter(r => inR(r.VisitDate));
