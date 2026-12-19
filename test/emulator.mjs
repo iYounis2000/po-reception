@@ -128,4 +128,32 @@ try {
     await chip(a, 'Fitting'); assert.equal(await save(a), ''); await until('Fitting', async () => (await get('visits/V-1')).SessionTypes === 'Fitting'); await sleep(1000);
     await chip(b, 'Physiotherapy'); assert.equal(await save(b), ''); await until('both', async () => (await get('visits/V-1')).SessionTypes === 'Fitting, Physiotherapy');
   });
+  /* v4.3.7: both offline on one visit, and one visit per person per day */
+  const live = async c => { const r = await fetch(DB + '/' + c + '?pageSize=300', { headers: OWNER }); return ((await r.json()).documents || []).map(d => un({ mapValue: d })).filter(x => x.Status !== 'Voided'); };
+  const offline = async (...ds) => { for (const d of ds) await d.p.setOfflineMode(true); await sleep(1000); };
+  const online = async (...ds) => { for (const d of ds) { await d.p.setOfflineMode(false); await d.p.evaluate(() => window.dispatchEvent(new Event('online'))); } };
+  await test('both offline, two sessions and two notes on one visit: all are kept', async () => {
+    await put('visits/V-1', { VisitID: 'V-1', NationalID: 'T-000001', VisitDate: day(0), Branch: 'KH', Donor: 'My donor', SessionTypes: '', StaffNames: '', StaffInvolved: '', Notes: '', Status: 'OK', CreatedAt: new Date().toISOString() });
+    const [a, b] = await pair(); await offline(a, b);
+    for (const [d, t] of [[a, 'Fitting'], [b, 'Physiotherapy']]) { await d.click('[data-act=tick]'); await sleep(300); await chip(d, t); await type(d, 'Notes', 'note ' + t); assert.equal(await save(d), ''); }
+    await online(a); await sleep(2000); await online(b);
+    await until('both sessions', async () => { const v = await get('visits/V-1'); return v && v._add && v._add.SessionTypes && Object.keys(v._add.SessionTypes).length === 2; }, 30000);
+    const c = await device('check' + Math.random()); await c.login('staff@test.com'); await c.shown('app'); await c.online(); await until('the visit', () => c.text('Test Person'));
+    const v = await c.p.evaluate(() => [...document.querySelectorAll('#main td.small')].map(x => x.textContent).join(' '));
+    assert.match(v, /Fitting/); assert.match(v, /Physiotherapy/);
+  });
+  await test('both offline, same person and day (Start visit on one, Check in on the other): one visit', async () => {
+    const [a, b] = await pair(); await offline(a, b);
+    await a.p.evaluate(() => { const x = document.createElement('button'); x.dataset.act = 'walkin'; x.dataset.id = 'T-000001'; document.body.append(x); x.click(); }); await sleep(400); await a.click('#dlgCancel');
+    await b.click('[data-act=arrived]'); await sleep(400);
+    await online(a, b); await sleep(1000); await a.online(); await b.online(); await sleep(2000);
+    const vs = await live('visits'); assert.equal(vs.length, 1, 'visits: ' + vs.map(x => x.VisitID).join(', '));
+    assert.equal((await get('appointments/AP-1')).LinkedVisitID, vs[0].VisitID);
+  });
+  await test('a referral saves the branch where it was made', async () => {
+    const [a] = await pair(); await go(a); await sleep(200);
+    await a.click('[data-act=ref]'); await sleep(300); await chip(a, 'Out').catch(() => {}); await type(a, 'Organization', 'ICRC'); assert.equal(await save(a), '');
+    await until('the referral', async () => (await live('referrals')).length === 1);
+    assert.equal((await live('referrals'))[0].Branch, 'KH');
+  });
 } finally { await Promise.all(open.map(b => b.close().catch(() => {}))); srv.close(); emu.kill('SIGINT'); await Promise.race([new Promise(r => emu.on('exit', r)), sleep(10000)]); fs.rmSync(dir, { recursive: true, force: true }); }

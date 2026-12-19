@@ -1031,7 +1031,7 @@ const ACT = {
     { n: 'FocalPoint', l: 'Focal point' },
     { n: 'Reason', l: 'Reason', t: 'textarea', wide: true },
     { n: 'Notes', l: 'Notes', t: 'textarea', wide: true }
-  ], v => { apply(P.addReferral(S, Object.assign({ NationalID: d.id }, v)), 'Referral', d.id); return 'Referral saved (Pending)'; }),
+  ], v => { apply(P.addReferral(S, Object.assign({ NationalID: d.id, Branch: st.branch || undefined }, v)), 'Referral', d.id); return 'Referral saved (Pending)'; }),
 
   refOutcome: d => {
     const r = S.refs.get(d.id);
@@ -1048,7 +1048,7 @@ const ACT = {
     { n: 'ClosureDate', l: 'Date', t: 'date', req: true, v: P.today() },
     { n: 'Reason', l: 'Reason', t: 'radio', list: 'ClosureReason', req: true, wide: true },
     { n: 'Notes', l: 'Notes', t: 'textarea', wide: true }
-  ], v => { apply(P.addClosure(S, Object.assign({ NationalID: d.id }, v)), 'Discharge', d.id); return 'Discharged'; }, 'Discharge'),
+  ], v => { apply(P.addClosure(S, Object.assign({ NationalID: d.id, Branch: st.branch || undefined }, v)), 'Discharge', d.id); return 'Discharged'; }, 'Discharge'),
 
   doc: d => openForm('Add document', who(d.id) + '<br><span class="muted">Put the file in Google Drive, then paste its link here.</span>', [
     { n: 'DocType', l: 'Type', t: 'radio', list: 'DocType', req: true },
