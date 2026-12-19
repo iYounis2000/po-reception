@@ -193,4 +193,18 @@ try {
     await walk(b); await sleep(400); await b.click('#dlgCancel'); await sync(a, b);
     const v = await seen('visits', 'visits'); assert.equal(v.length, 1); assert.equal(v[0].MHPSSFormat, 'Group'); assert.equal(v[0].SessionTypes, 'MHPSS session'); assert.equal(v[0].VisitOutcome, 'Other');
   });
+  await test('undo a void: the visit, its assessment and its appointment are back on both devices, and can be voided again', async () => {
+    const [a, b] = await pair(); await a.click('[data-act=arrived]'); await sleep(400); if (await a.p.evaluate(() => document.querySelector('#dlg').open)) await a.click('#dlgCancel');
+    await a.click('[data-act=tick]'); await sleep(300); await chip(a, 'Assessment'); await sleep(200); await type(a, 'Action', 'Waiting list'); await type(a, 'Diagnosis', 'Dx'); assert.equal(await save(a), '');
+    await until('the assessment', async () => (await seen('assess', 'assessments')).length === 1); await go(a); await sleep(300);
+    const state = async () => JSON.stringify([(await seen('visits', 'visits')).map(v => [v.Status, v.SessionTypes, v.Notes]), (await seen('assess', 'assessments')).map(x => [x.Status, x.Diagnosis, x.Notes]), (await get('appointments/AP-1')).Status]);
+    const before = await state();
+    for (let i = 0; i < 2; i++) {
+      await a.click('[data-act=void][data-k=visits]'); await sleep(300); await type(a, 'reason', 'mistake'); assert.equal(await save(a), ''); await until('voided', async () => (await get('appointments/AP-1')).Status === 'Scheduled'); assert.ok((await seen('visits', 'visits')).every(v => v.Status === 'Voided'));
+      await a.click('[data-act=restore][data-k=visits]'); await sleep(300); assert.equal(await save(a), ''); await until('restored', async () => (await get('appointments/AP-1')).Status === 'Attended'); await sleep(800); assert.equal(await state(), before);
+    }
+    await go(b); await sleep(800); assert.ok(await b.text('Dx')); assert.ok(await b.p.evaluate(() => !document.querySelector('[data-act=restore]')));
+    await a.click('[data-act=editPastAppt]'); await sleep(300); assert.ok(await a.p.evaluate(() => ['ApptDate', 'Branch', 'Status'].every(n => document.querySelector('#dlgBody [name=' + n + ']')))); await type(a, 'Notes', 'checked'); assert.equal(await save(a), ''); await until('the note', async () => (await get('appointments/AP-1')).Notes === 'checked');
+    await a.click('[data-act=editBen]'); await sleep(300); await a.p.evaluate(v => { const e = document.querySelector('#dlgBody [name=RegDate]'); e.value = v; e.dispatchEvent(new Event('change', { bubbles: true })); }, day(-40)); assert.equal(await save(a), ''); await until('the date', async () => (await person()).RegDate === day(-40));
+  });
 } finally { await Promise.all(open.map(b => b.close().catch(() => {}))); srv.close(); emu.kill('SIGINT'); await Promise.race([new Promise(r => emu.on('exit', r)), sleep(10000)]); fs.rmSync(dir, { recursive: true, force: true }); }
