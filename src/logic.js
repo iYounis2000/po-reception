@@ -7,7 +7,7 @@
  *        · calculated fields are never typed.
  */
 
-export const APP_VERSION = '4.3.9';
+export const APP_VERSION = '4.3.10';
 export const TZ = 'Asia/Gaza';
 
 /* ───────────── Collections (one per table) ───────────── */
@@ -1120,12 +1120,14 @@ function statusFor(ben, evs, t, flagDays) {
   const lastVisit = attend.length ? attend[attend.length - 1] : '';
   const since = lastVisit ? daysBetween(lastVisit, t) : (ben.RegDate ? daysBetween(ben.RegDate, t) : '');
   const active = !NOT_ACTIVE.includes(stage);
+  // imported from the old sheets and not seen since the import: no "over 30 days" flag (old finished cases have no discharge)
+  const quietImport = !!ben.Imported && (!lastVisit || lastVisit < String(ben.CreatedAt || '').slice(0, 10));
   const assess = evs.filter(e => e.kind === 'assess');
   const lastA = assess.length ? assess[assess.length - 1].row : null;
   return {
     NationalID: ben.NationalID, FullName: ben.FullName, Branch: ben.Branch, CurrentStatus: stage, Active: active ? 'Yes' : 'No',
     LastEventDate: evs.length ? evs[evs.length - 1].date : '', LastVisitDate: lastVisit, DaysSinceLastVisit: since,
-    Flag: active && since !== '' && since > flagDays ? 'Over ' + flagDays + ' days' : '',
+    Flag: active && !quietImport && since !== '' && since > flagDays ? 'Over ' + flagDays + ' days' : '',
     LatestAction: lastA ? lastA.Action : '', LatestDiagnosis: (assess.slice().reverse().find(e => e.row.Diagnosis) || { row: {} }).row.Diagnosis || '',
     CaseNo: Math.max(1, stage === 'Discharged' ? closures.length : closures.filter(c => c.date < (lastOther || '')).length + 1),
     AssessmentCount: assess.length
