@@ -678,6 +678,7 @@ const ACT = {
     const edit = editing('refs', d.id);
     openForm('Referral', who(r.NationalID) + ` · <a href="#" data-act="open" data-id="${esc(r.NationalID)}">open person</a>`, [
       { n: 'RefDate', l: 'Date', t: 'date', req: true, v: r.RefDate },
+      { n: 'Branch', l: 'Branch (where it was made)', t: 'radio', list: 'Branch', v: P.branchOf(S, 'refs', r) },
       { n: 'Direction', l: 'Direction', t: 'radio', list: 'RefDirection', req: true, v: r.Direction },
       { n: 'Organization', l: 'Organization (from / to)', t: 'select', list: () => uniqL(lists().RefOrganization.concat([r.Organization])), req: true, v: r.Organization },
       { n: 'FocalPoint', l: 'Focal point', v: r.FocalPoint || '' },
@@ -782,6 +783,7 @@ const ACT = {
       { n: 'Phone', l: 'Phone', t: 'tel', req: true, v: b.Phone || '' },
       { n: 'Address', l: 'Address', v: b.Address || '' },
       ...BRANCH_FIELDS(b),
+      { n: 'RegBranch', l: 'Registered at', t: 'radio', list: 'Branch', v: P.branchOf(S, 'bens', b), hint: 'Counted as a new beneficiary here. Change it only if the wrong branch was chosen when registering. If they moved to another branch, leave it.' },
       ...BEN_EXTRA.map(f => Object.assign({}, f, { v: b[f.n] || '' })), DOB_FIELD(b), ...limbFields(P.limbsOf(b)), ...BEN_LATER.map(f => Object.assign({}, f, { v: b[f.n] || '' }))
     ].map(f => f.t === 'h' ? Object.assign({}, f, { v: undefined }) : f), (v, was) => {
       const r = savePerson(P.updateBen(S, d.id, edit(v, was)), 'Edit person', d.id);
@@ -995,6 +997,7 @@ const ACT = {
     const edit = editing('closures', d.id);
     openForm('Edit discharge', who(r.NationalID), [
       { n: 'ClosureDate', l: 'Date', t: 'date', req: true, v: r.ClosureDate },
+      { n: 'Branch', l: 'Branch (where it was made)', t: 'radio', list: 'Branch', v: P.branchOf(S, 'closures', r) },
       { n: 'Reason', l: 'Reason', t: 'radio', list: 'ClosureReason', req: true, wide: true, v: r.Reason },
       { n: 'Notes', l: 'Notes', t: 'textarea', wide: true, v: r.Notes || '' }
     ], (x, was) => saveEdit(P.updateClosure(S, d.id, edit(x, was)), 'Edit discharge', r.NationalID + ' ' + d.id));
