@@ -1,0 +1,98 @@
+// Several devices on the Firebase emulator, with the real firestore.rules (a local pretend database: nothing real is touched).
+// Run: npm run test:emulator   (needs Java and Chrome; CHROME=path if it is not found)
+import * as esbuild from 'esbuild'; import puppeteer from 'puppeteer-core'; import { spawn } from 'node:child_process';
+import fs from 'node:fs'; import path from 'node:path'; import http from 'node:http'; import os from 'node:os'; import assert from 'node:assert/strict';
+const CHROME = process.env.CHROME || ['/Applications/Google Chrome.app/Contents/MacOS/Google Chrome', '/usr/bin/google-chrome'].find(f => fs.existsSync(f));
+const sleep = ms => new Promise(r => setTimeout(r, ms));
+const until = async (what, fn, ms = 20000) => { const end = Date.now() + ms; for (;;) { try { if (await fn()) return; } catch (e) { /* page is loading */ } if (Date.now() > end) throw new Error('waited too long for: ' + what); await sleep(200); } };
+const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'po-emu-'));
+
+/* the app, pointed at the emulator */
+const out = path.join(dir, 'app'); fs.mkdirSync(out);
+await esbuild.build({ entryPoints: ['src/app.js'], bundle: true, format: 'esm', outfile: path.join(out, 'app.js'), target: 'es2020', external: ['html2canvas-pro', 'jspdf', 'write-excel-file/*'] });
+for (const f of fs.readdirSync('public')) fs.copyFileSync(path.join('public', f), path.join(out, f));
+fs.writeFileSync(path.join(out, 'config.js'), 'window.PO_FIREBASE_CONFIG = { apiKey: "demo", authDomain: "demo-po.firebaseapp.com", projectId: "demo-po", appId: "demo" }; window.PO_EMULATOR = true;');
+const TYPES = { '.html': 'text/html', '.js': 'text/javascript', '.css': 'text/css' };
+const srv = http.createServer((q, r) => { const f = path.join(out, path.basename(q.url.split('?')[0]) || 'index.html'); if (!fs.existsSync(f)) { r.writeHead(404); return r.end(); } r.writeHead(200, { 'content-type': TYPES[path.extname(f)] || 'application/octet-stream' }); r.end(fs.readFileSync(f)); });
+await new Promise(r => srv.listen(0, '127.0.0.1', r));
+const APP = 'http://127.0.0.1:' + srv.address().port + '/';
+
+/* the emulator, with the rules of the real app */
+fs.writeFileSync(path.join(dir, 'firestore.rules'), fs.readFileSync('firestore.rules', 'utf8').replace('ADMIN-EMAIL-HERE', 'admin@test.com'));
+fs.writeFileSync(path.join(dir, 'firebase.json'), JSON.stringify({ firestore: { rules: 'firestore.rules' }, emulators: { auth: { host: '127.0.0.1', port: 9099 }, firestore: { host: '127.0.0.1', port: 8080 }, ui: { enabled: false } } }));
+const emu = spawn(process.execPath, [path.resolve('node_modules/firebase-tools/lib/bin/firebase.js'), 'emulators:start', '--only', 'auth,firestore', '--project', 'demo-po'], { cwd: dir });
+let log = ''; emu.stdout.on('data', d => { log += d; }); emu.stderr.on('data', d => { log += d; });
+
+const DB = 'http://127.0.0.1:8080/v1/projects/demo-po/databases/(default)/documents', OWNER = { Authorization: 'Bearer owner', 'content-type': 'application/json' };
+const val = v => typeof v === 'number' ? { integerValue: String(v) } : Array.isArray(v) ? { arrayValue: { values: v.map(val) } } : v && v.ts ? { timestampValue: v.ts } : v && typeof v === 'object' ? { mapValue: { fields: fields(v) } } : { stringValue: String(v) };
+const fields = o => Object.fromEntries(Object.entries(o).map(([k, v]) => [k, val(v)]));
+const un = f => 'stringValue' in f ? f.stringValue : 'integerValue' in f ? Number(f.integerValue) : 'arrayValue' in f ? (f.arrayValue.values || []).map(un) : 'mapValue' in f ? Object.fromEntries(Object.entries(f.mapValue.fields || {}).map(([k, v]) => [k, un(v)])) : null;
+const put = async (p, o) => { const r = await fetch(DB + '/' + p, { method: 'PATCH', headers: OWNER, body: JSON.stringify({ fields: fields({ _u: { ts: new Date().toISOString() }, ...o }) }) }); assert.ok(r.ok, await r.text()); };
+const get = async p => { const r = await fetch(DB + '/' + p, { headers: OWNER }); return r.ok ? un({ mapValue: await r.json() }) : null; };
+const reset = () => fetch('http://127.0.0.1:8080/emulator/v1/projects/demo-po/databases/(default)/documents', { method: 'DELETE' });
+
+/* a device = its own Chrome profile, so what it saved is still there after closing */
+const open = [];
+async function device(name, { days = 0, offline = false } = {}) {
+  const b = await puppeteer.launch({ executablePath: CHROME, headless: true, userDataDir: path.join(dir, name) }); open.push(b);
+  const p = (await b.pages())[0]; p.on('pageerror', e => { console.error('page error', e); process.exitCode = 1; });
+  await p.evaluateOnNewDocument(days => { const R = Date; window.__days = days; window.Date = class extends R { constructor(...a) { if (a.length) super(...a); else super(R.now() + window.__days * 864e5); } static now() { return R.now() + window.__days * 864e5; } }; }, days);
+  let block = offline; await p.setRequestInterception(true); p.on('request', r => block && r.url().includes(':8080') ? r.abort() : r.continue());
+  await p.goto(APP);
+  return { b, p, unblock: async () => { block = false; await p.evaluate(() => window.dispatchEvent(new Event('online'))); }, close: () => b.close(),
+    login: async email => { await until('login', () => p.evaluate(() => !!window.__testLogin)); await p.evaluate(e => window.__testLogin(e), email); },
+    shown: id => until(id + ' screen', () => p.evaluate(i => !document.querySelector('#' + i).hidden, id)),
+    text: t => p.evaluate(t => document.body.innerText.includes(t), t), click: s => p.evaluate(s => document.querySelector(s).click(), s),
+    online: () => until('all saved', () => p.evaluate(() => document.querySelector('#sync').textContent.includes('all saved'))),
+    copy: () => p.evaluate(async () => { const n = (await indexedDB.databases()).map(d => d.name).find(x => x.startsWith('firestore/') && x.includes('demo-po')); if (!n) return 0;
+      return new Promise(res => { const q = indexedDB.open(n); q.onsuccess = () => { const d = q.result, s = [...d.objectStoreNames].find(x => /^remoteDocumentsV/.test(x)); if (!s) { d.close(); return res(0); } const c = d.transaction(s).objectStore(s).count(); c.onsuccess = () => { d.close(); res(c.result); }; }; }); }) };
+}
+const day = n => new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Gaza' }).format(new Date(Date.now() + n * 864e5));
+const ben = { NationalID: 'T-000001', FullName: 'Test Person', Phone: '1', Address: 'x', Branch: 'KH', RegDate: day(0), RecordStatus: 'Complete' };
+const ap = { ApptID: 'AP-1', NationalID: 'T-000001', ApptDate: day(0), ApptSlot: 'Morning', Branch: 'KH', Purpose: 'Fitting', Status: 'Scheduled', LinkedVisitID: '', CreatedAt: '' };
+const CFG = { lists: { Donor: ['My donor'] }, staff: [{ name: 'Real Person', role: 'Physio' }], settings: { CfgVersion: 43, FlagDays: 45 } };
+const seed = async () => { await reset(); await put('config/access', { emails: ['staff@test.com', 'gone@test.com'] }); await put('config/main', CFG); await put('beneficiaries/T-000001', ben); await put('appointments/AP-1', ap); };
+const checkedInElsewhere = async () => { await put('visits/V-1', { VisitID: 'V-1', NationalID: 'T-000001', VisitDate: day(0), Branch: 'KH', LinkedApptID: 'AP-1', Status: 'OK', CreatedAt: new Date().toISOString() }); await put('appointments/AP-1', { ...ap, Status: 'Attended', LinkedVisitID: 'V-1' }); };
+const test = async (name, fn) => { try { await seed(); await fn(); console.log('PASS ' + name); } catch (e) { process.exitCode = 1; console.log('FAIL ' + name + '\n  ' + e.message); } finally { await Promise.all(open.splice(0).map(b => b.close().catch(() => {}))); } };
+
+try {
+  await until('the emulator', () => log.includes('All emulators ready'), 90000).catch(e => { throw new Error(e.message + '\n' + log); });
+  await test('closed overnight, opens on slow internet: a check-in on another device is kept', async () => {
+    let d = await device('a'); await d.login('staff@test.com'); await d.shown('app'); await d.online(); await until('the appointment', () => d.text('Test Person')); await sleep(1000); await d.close();
+    await checkedInElsewhere();
+    d = await device('a', { days: 1, offline: true }); await d.shown('app'); await sleep(1500); await d.unblock(); await d.online(); await sleep(2500);
+    assert.equal((await get('appointments/AP-1')).Status, 'Attended'); assert.equal((await get('appointments/AP-1')).LinkedVisitID, 'V-1');
+  });
+  await test('left open overnight without internet: a check-in on another device is kept', async () => {
+    const d = await device('b'); await d.login('staff@test.com'); await d.shown('app'); await d.online(); await until('the appointment', () => d.text('Test Person'));
+    await d.p.setOfflineMode(true); await sleep(3000); await checkedInElsewhere();
+    await d.p.evaluate(() => { window.__days = 1; }); await d.click('[data-view=people]'); await sleep(1500);
+    await d.p.setOfflineMode(false); await sleep(1000); await d.online(); await sleep(3000);
+    assert.equal((await get('appointments/AP-1')).Status, 'Attended');
+  });
+  await test('a real no-show is still marked the next day', async () => {
+    const d = await device('c', { days: 1 }); await d.login('staff@test.com'); await d.shown('app'); await until('No-show', async () => (await get('appointments/AP-1')).Status === 'No-show');
+  });
+  await test('new device on slow internet does not change the settings', async () => {
+    const d = await device('d', { offline: true }); await d.login('staff@test.com'); await d.shown('app'); await d.click('.gear'); await sleep(200); await d.click('[data-act=saveStaff]'); await sleep(300);
+    assert.ok(await d.text('settings have not arrived')); await d.unblock(); await d.online(); await sleep(2000);
+    const c = await get('config/main'); assert.deepEqual(c.staff, CFG.staff); assert.deepEqual(c.lists.Donor, ['My donor']); assert.equal(c.settings.FlagDays, 45);
+  });
+  await test('sign out removes every saved record, also with a second tab open', async () => {
+    const d = await device('e'); await d.login('staff@test.com'); await d.shown('app'); await d.online(); await sleep(1000); assert.ok(await d.copy() > 0);
+    const t2 = await d.b.newPage(); await t2.goto(APP); await sleep(3000); await d.p.bringToFront();
+    await d.click('.gear'); await sleep(200); await d.click('[data-act=logout]'); await d.shown('login');
+    await until('second tab signed out', () => t2.evaluate(() => !document.querySelector('#login').hidden)); await until('the copy to be gone', async () => await d.copy() === 0);
+  });
+  await test('sign out is refused while a save is waiting, and the save still arrives', async () => {
+    const d = await device('f'); await d.login('staff@test.com'); await d.shown('app'); await d.online(); await until('the appointment', () => d.text('Test Person')); await d.p.setOfflineMode(true); await sleep(1000);
+    await d.click('[data-act=arrived]'); await sleep(300); await d.click('.gear'); await sleep(200); await d.click('[data-act=logout]'); await until('the refusal', () => d.text('Not signed out'));
+    await d.p.setOfflineMode(false); await until('the check-in', async () => (await get('appointments/AP-1')).Status === 'Attended', 30000);
+  });
+  await test('removed user: refused without seeing the data, and the copy is removed', async () => {
+    const d = await device('g'); await d.login('gone@test.com'); await d.shown('app'); await d.online(); await sleep(1000); assert.ok(await d.copy() > 0);
+    await put('config/access', { emails: ['staff@test.com'] });
+    await d.p.evaluateOnNewDocument(() => { window.__seen = false; setInterval(() => { const a = document.querySelector('#app'); if (a && !a.hidden) window.__seen = true; }, 10); });
+    await d.p.reload(); await d.shown('denied'); assert.equal(await d.p.evaluate(() => window.__seen), false); await until('the copy to be gone', async () => await d.copy() === 0);
+  });
+} finally { await Promise.all(open.map(b => b.close().catch(() => {}))); srv.close(); emu.kill('SIGINT'); await Promise.race([new Promise(r => emu.on('exit', r)), sleep(10000)]); fs.rmSync(dir, { recursive: true, force: true }); }

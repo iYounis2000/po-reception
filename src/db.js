@@ -8,9 +8,10 @@ import { getAuth, GoogleAuthProvider, signInWithPopup, signInWithCredential, onA
 import {
   initializeFirestore, persistentLocalCache, persistentMultipleTabManager, CACHE_SIZE_UNLIMITED,
   collection, query, where, onSnapshot, getDocsFromCache, getDocFromCache, doc, writeBatch, serverTimestamp, Timestamp,
-  connectFirestoreEmulator, setDoc, addDoc, waitForPendingWrites, disableNetwork, enableNetwork
+  connectFirestoreEmulator, setDoc, addDoc, waitForPendingWrites, disableNetwork, enableNetwork,
+  terminate, clearIndexedDbPersistence
 } from 'firebase/firestore';
-import { COLL, emptyStore, defaultConfig } from './logic.js';
+import { COLL, emptyStore, defaultConfig, UserError } from './logic.js';
 
 const cfg = window.PO_FIREBASE_CONFIG;
 export const configured = !!(cfg && cfg.apiKey && !/PASTE/.test(cfg.apiKey));
@@ -22,6 +23,17 @@ let changeTimer = null;
 function changed() { clearTimeout(changeTimer); changeTimer = setTimeout(() => listeners.forEach(fn => fn()), 60); }
 
 export const sync = { pending: 0, error: '', loaded: false, fromServer: false };
+/* What is up to date with the server right now. "Online" is not enough: each table arrives on its own, and a slow one may still be old. */
+const fresh = new Set();
+export const isFresh = (...names) => names.every(n => fresh.has(n));
+function setFresh(name, yes) {
+  if (yes === fresh.has(name)) return;
+  if (yes) fresh.add(name); else fresh.delete(name);
+  if (yes) changed();
+}
+let cfgKnown = false; // settings came from this device's copy or from the server (not the built-in defaults)
+let accessOk; // resolves at the first answer from the server: this user may read the data
+export const access = new Promise(r => { accessOk = r; });
 const syncListeners = new Set();
 export const onSync = fn => syncListeners.add(fn);
 const syncChanged = () => syncListeners.forEach(fn => fn(sync));
@@ -44,7 +56,39 @@ export function init() {
 export const user = () => auth && auth.currentUser;
 export function watchUser(fn) { onAuthStateChanged(auth, fn); }
 export function login() { return signInWithPopup(auth, new GoogleAuthProvider()); }
-export function logout() { return signOut(auth); }
+/* Sign out also removes the copy of the data from this device. Saves not sent yet would be lost, so they must be sent first. */
+const WIPE = 'po.wipe', UNSENT = 'po.unsent';
+export async function logout() {
+  const sent = await Promise.race([waitForPendingWrites(fs).then(() => true, () => false), new Promise(r => setTimeout(() => r(false), 4000))]);
+  if (!sent) throw new UserError('Not signed out: some saves are still waiting on this device. Connect to the internet, wait for "all saved", then sign out.');
+  sync.leaving = true;
+  localStorage.setItem(WIPE, '1'); // if the app is closed half way, the next opening finishes it
+  stop();
+  await signOut(auth);
+  await wipe();
+  location.reload();
+}
+async function wipe() {
+  try { await terminate(fs); await clearIndexedDbPersistence(fs); } catch (e) { return false; } // another tab still has it open
+  localStorage.removeItem(WIPE);
+  return true;
+}
+/** Before anything is loaded: finish a removal that was interrupted. Waits while another tab of the app is open. */
+export async function finishWipe(onWait) {
+  if (!localStorage.getItem(WIPE)) return;
+  for (;;) {
+    try { await clearIndexedDbPersistence(fs); localStorage.removeItem(WIPE); return; } catch (e) { onWait && onWait(); }
+    await new Promise(r => setTimeout(r, 2000));
+  }
+}
+/** The server refused this user: remove the copy on this device, unless saves are still waiting in it. */
+export async function dropLocalCopy() {
+  stop();
+  Object.keys(COLL).forEach(k => store[k].clear());
+  if (localStorage.getItem(UNSENT)) return;
+  localStorage.setItem(WIPE, '1');
+  await wipe();
+}
 export const authForTest = () => auth;
 
 /* ── Loading: local copy first (instant, works offline), then only what changed on the server ── */
@@ -60,23 +104,27 @@ export async function start(onDenied) {
     snap.forEach(d => store[k].set(d.id, strip(d.data())));
     store['_max_' + k] = maxU(snap);
   }));
-  try { const c = await getDocFromCache(doc(fs, 'config', 'main')); if (c.exists()) applyConfig(c.data()); } catch (e) { /* first time */ }
+  try { const c = await getDocFromCache(doc(fs, 'config', 'main')); if (c.exists()) { applyConfig(c.data()); cfgKnown = true; } } catch (e) { /* first time */ }
   sync.loaded = true; sync.loadMs = Math.round(performance.now() - t0);
   changed(); syncChanged();
 
   // 2) live updates: only rows changed since the newest one we have (10 minutes overlap for safety)
   Object.entries(COLL).forEach(([k, c]) => {
     const since = Timestamp.fromMillis(Math.max(0, (store['_max_' + k] || 0) - 10 * 60 * 1000));
-    unsubs.push(onSnapshot(query(collection(fs, c), where('_u', '>=', since)), snap => {
+    // includeMetadataChanges: without it there is no event when the copy here was already up to date
+    unsubs.push(onSnapshot(query(collection(fs, c), where('_u', '>=', since)), { includeMetadataChanges: true }, snap => {
       let n = 0;
       snap.docChanges().forEach(ch => { if (ch.type !== 'removed') { store[k].set(ch.doc.id, strip(ch.doc.data())); n++; } });
-      if (!snap.metadata.fromCache) { sync.fromServer = true; syncChanged(); }
+      if (!snap.metadata.fromCache) { accessOk(); if (!sync.fromServer) { sync.fromServer = true; syncChanged(); } }
+      setFresh(k, !snap.metadata.fromCache);
       if (n) changed();
     }, e => handleErr(e, onDenied)));
   });
   unsubs.push(onSnapshot(doc(fs, 'config', 'main'), { includeMetadataChanges: true }, d => {
     if (!d.metadata.fromCache && !sync.fromServer) { sync.fromServer = true; syncChanged(); }
-    if (d.exists() && !d.metadata.hasPendingWrites) { applyConfig(d.data()); changed(); }
+    if (d.exists() && !d.metadata.hasPendingWrites) { applyConfig(d.data()); cfgKnown = true; changed(); }
+    if (!d.metadata.fromCache) cfgKnown = true; // a new database has no settings yet: the defaults are right
+    setFresh('config', !d.metadata.fromCache && !d.metadata.hasPendingWrites);
   }, e => handleErr(e, onDenied)));
   track(waitForPendingWrites(fs)); // saves made offline before the app was closed
 }
@@ -88,7 +136,7 @@ export async function reconnect() {
   try { await disableNetwork(fs); await enableNetwork(fs); } catch (e) { /* ignore */ }
   kicking = false;
 }
-export function stop() { unsubs.splice(0).forEach(u => u()); }
+export function stop() { unsubs.splice(0).forEach(u => u()); fresh.clear(); }
 
 function handleErr(e, onDenied) {
   if (e && e.code === 'permission-denied') { onDenied && onDenied(); return; }
@@ -121,15 +169,19 @@ export function save(writes, logAction, logDetails) {
 }
 function clean(o) { const r = {}; Object.keys(o).forEach(k => { if (o[k] !== undefined && k !== 'missing' && k !== 'AssessNo') r[k] = o[k]; }); return r; }
 function track(p) {
-  sync.pending++; syncChanged();
-  p.then(() => { sync.pending--; sync.error = ''; syncChanged(); })
-    .catch(e => { sync.pending--; sync.error = 'Could not save on the server: ' + (e.code || e.message); syncChanged(); });
+  sync.pending++; localStorage.setItem(UNSENT, '1'); syncChanged();
+  const done = () => { if (!--sync.pending) localStorage.removeItem(UNSENT); };
+  p.then(() => { done(); sync.error = ''; syncChanged(); })
+    .catch(e => { done(); sync.error = 'Could not save on the server: ' + (e.code || e.message); syncChanged(); });
 }
 
+/** Saves only the parts that were changed (c), never the built-in defaults of a device that has not received the settings yet. */
 export function saveConfig(c) {
-  store.cfg = Object.assign({}, store.cfg, c);
+  if (!cfgKnown) throw new UserError('Not saved: the settings have not arrived on this device yet. Wait until it says "all saved", then try again.');
+  const part = JSON.parse(JSON.stringify(c));
+  store.cfg = Object.assign({}, store.cfg, part, part.settings ? { settings: Object.assign({}, store.cfg.settings, part.settings) } : {});
   changed();
-  track(setDoc(doc(fs, 'config', 'main'), Object.assign(JSON.parse(JSON.stringify({ lists: store.cfg.lists, deptMap: store.cfg.deptMap, staff: store.cfg.staff, settings: store.cfg.settings })), { _u: serverTimestamp() }), { merge: true }));
+  track(setDoc(doc(fs, 'config', 'main'), Object.assign({}, part, { _u: serverTimestamp() }), { merge: true }));
 }
 export function saveAccess(emails) {
   store.cfg.emails = emails; changed();
