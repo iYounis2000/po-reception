@@ -15,6 +15,7 @@ export const getDocsFromCache = async q => wiped() ? [] : Object.entries((F.cach
 export const getDocFromCache = async () => { if (!F.cfgCache || wiped()) throw new Error('not here'); return snap('main', F.cfgCache); };
 export const onSnapshot = (q, a, b, c) => {
   const next = typeof a === 'function' ? a : b, fail = typeof a === 'function' ? b : c, s = (F.server || {})[q.id || q.c];
+  (window.L = window.L || {})[q.id || q.c] = d => q.id ? next(snap(q.id, d)) : next({ docChanges: () => Object.entries(d).map(([i, x]) => ({ type: 'added', doc: snap(i, x) })), metadata: { fromCache: false } }); // window.L.table({id: row}) = a change from another device
   if (!s) return () => {};
   const t = setTimeout(() => {
     if (s.deny) return fail({ code: 'permission-denied' });

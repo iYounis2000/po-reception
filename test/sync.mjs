@@ -75,4 +75,42 @@ await test('sign out is refused while saves are waiting', async () => {
   const p = await open({ cache, cfgCache: cfg, waiting: true, server: {} }); await sleep(3600); await act(p, '.gear'); await sleep(100); await act(p, '[data-act=logout]'); await sleep(4300);
   assert.ok(await shows(p, 'Not signed out')); assert.deepEqual(await p.evaluate(() => [localStorage.getItem('fake.wiped'), document.querySelector('#app').hidden]), [null, false]);
 });
+
+/* typing while data arrives from another device */
+const many = Object.fromEntries(Array.from({ length: 45 }, (_, i) => ['T-1' + String(i).padStart(3, '0'), { ...ben, NationalID: 'T-1' + String(i).padStart(3, '0'), FullName: 'Sami Number' + i }]));
+const val = (p, s) => p.evaluate(s => document.querySelector(s).value, s);
+const push = (p, t, d) => p.evaluate((t, d) => window.L[t](d), t, d);
+for (const touch of [true, false]) await test('People search keeps the box and the cursor, ' + (touch ? 'phone' : 'computer'), async () => {
+  const p = await open({ server: all({ beneficiaries: { docs: { 'T-0001': ben, ...many } } }) }); await p.setViewport({ width: touch ? 390 : 1200, height: 800, hasTouch: touch, isMobile: touch }); await p.reload(); await sleep(700);
+  await act(p, '#nav [data-view=people]'); await sleep(100); await p.focus('#q'); await p.evaluate(() => { window.box = document.querySelector('#q'); });
+  await p.keyboard.type('Number', { delay: 20 }); await push(p, 'beneficiaries', { 'T-0001': { ...ben, Phone: '2' } }); await sleep(150);
+  await p.keyboard.press('Home'); await p.keyboard.type('Sami ', { delay: 20 });
+  assert.equal(await val(p, '#q'), 'Sami Number'); assert.ok(await p.evaluate(() => document.activeElement === window.box && document.querySelector('#q') === window.box && document.querySelectorAll('#q').length === 1));
+  assert.ok(await shows(p, '45 people')); assert.equal(await p.evaluate(() => document.querySelectorAll('#main tbody tr').length), 45);
+});
+await test('New visit search says when there are more people', async () => {
+  const p = await open({ server: all({ beneficiaries: { docs: many } }) }); await sleep(600); await act(p, '[data-act=newVisit]'); await p.type('#vq', 'Sami'); assert.ok(await shows(p, 'Showing 12 of 45'));
+});
+const settings = async () => { const p = await open({ server: all({ main: { doc: mine } }) }); await sleep(600); await act(p, '.gear'); await sleep(100); return p; };
+const typeIn = async (p, s, t) => { await p.focus(s); await p.keyboard.type(t); };
+const other = x => { const c = JSON.parse(JSON.stringify(mine)); Object.assign(c.lists, x); return c; };
+await test('Settings: typing stays when data arrives, and other lists still update', async () => {
+  const p = await settings(); await typeIn(p, '[data-list=Donor]', 'Mine '); await push(p, 'main', other({ Cause: ['Other cause'] })); await push(p, 'beneficiaries', { 'T-0001': ben }); await sleep(200);
+  assert.match(await val(p, '[data-list=Donor]'), /Mine/); assert.equal(await val(p, '[data-list=Cause]'), 'Other cause');
+  await p.type('#setFlag', '5'); await act(p, '[data-act=saveLists]'); await sleep(200);
+  const w = await saved(p, 'config'); assert.deepEqual(Object.keys(w[0].lists), ['Donor']); assert.notEqual(await val(p, '#setFlag'), '30'); // typing in another box is still there after saving the lists
+});
+await test('Settings: someone else changed the same list: asked first, then yours is kept', async () => {
+  const p = await settings(); await typeIn(p, '[data-list=Donor]', 'Mine '); await push(p, 'main', other({ Donor: ['Theirs'] })); await sleep(200);
+  await act(p, '[data-act=saveLists]'); await sleep(100); assert.ok(await shows(p, 'It is now: Theirs')); assert.deepEqual(await saved(p, 'config'), []);
+  await act(p, '[data-act=saveLists]'); await sleep(100); assert.match((await saved(p, 'config'))[0].lists.Donor[0], /Mine/);
+});
+await test('Settings: a comma in a staff name or component is refused, and the typing stays', async () => {
+  const p = await settings(); await typeIn(p, '[data-list=Components]', 'Foot, left '); await act(p, '[data-act=saveLists]'); await sleep(100); assert.ok(await shows(p, 'has a comma')); assert.match(await val(p, '[data-list=Components]'), /Foot, left/);
+  await p.evaluate(() => { document.querySelector('#staffTxt').value = 'A, B | Physio'; }); await act(p, '[data-act=saveStaff]'); await sleep(100); assert.deepEqual(await saved(p, 'config'), []);
+});
+await test('Detailed report keeps the chosen branch when data arrives', async () => {
+  const p = await open({ server: all() }); await sleep(600); await act(p, '#nav [data-view=reports]'); await sleep(100); await act(p, '[data-sub=detail]'); await sleep(100); await p.select('#repForm [name=branch]', 'ZW');
+  await push(p, 'beneficiaries', { 'T-0001': ben }); await sleep(200); assert.equal(await val(p, '#repForm [name=branch]'), 'ZW');
+});
 await b.close(); srv.close(); fs.rmSync(out, { recursive: true, force: true });
