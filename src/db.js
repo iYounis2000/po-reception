@@ -9,9 +9,9 @@ import {
   initializeFirestore, persistentLocalCache, persistentMultipleTabManager, CACHE_SIZE_UNLIMITED,
   collection, query, where, onSnapshot, getDocsFromCache, getDocFromCache, doc, writeBatch, serverTimestamp, Timestamp,
   connectFirestoreEmulator, setDoc, addDoc, waitForPendingWrites, disableNetwork, enableNetwork,
-  terminate, clearIndexedDbPersistence
+  terminate, clearIndexedDbPersistence, deleteField
 } from 'firebase/firestore';
-import { COLL, emptyStore, defaultConfig, UserError } from './logic.js';
+import { COLL, emptyStore, defaultConfig, UserError, changesOnly } from './logic.js';
 
 const cfg = window.PO_FIREBASE_CONFIG;
 export const configured = !!(cfg && cfg.apiKey && !/PASTE/.test(cfg.apiKey));
@@ -158,11 +158,18 @@ function applyConfig(c) {
 export function save(writes, logAction, logDetails) {
   if (!writes || !writes.length) return;
   const who = (user() && user().email) || '';
+  // a new row is sent whole; for a row that exists only the changed fields are sent, so another device's changes to the rest stay
+  const before = writes.map(([c, id]) => store[KEY_OF[c]].get(id));
   writes.forEach(([c, id, data]) => store[KEY_OF[c]].set(id, Object.assign({}, data)));
   changed();
   for (let i = 0; i < writes.length; i += 400) {
     const b = writeBatch(fs);
-    writes.slice(i, i + 400).forEach(([c, id, data]) => b.set(doc(fs, c, id), Object.assign({}, clean(data), { _u: serverTimestamp(), _by: who })));
+    writes.slice(i, i + 400).forEach(([c, id, data], j) => {
+      const old = before[i + j], stamp = { _u: serverTimestamp(), _by: who };
+      if (!old) { b.set(doc(fs, c, id), Object.assign({}, clean(data), stamp)); return; }
+      const ch = changesOnly(clean(old), clean(data));
+      b.update(doc(fs, c, id), Object.assign(ch.set, Object.fromEntries(ch.remove.map(k => [k, deleteField()])), stamp));
+    });
     if (logAction && i === 0) b.set(doc(collection(fs, 'log')), { When: new Date().toISOString(), Who: who, Action: logAction, Details: String(logDetails || '').slice(0, 500) });
     track(b.commit());
   }
@@ -179,7 +186,9 @@ function track(p) {
 export function saveConfig(c) {
   if (!cfgKnown) throw new UserError('Not saved: the settings have not arrived on this device yet. Wait until it says "all saved", then try again.');
   const part = JSON.parse(JSON.stringify(c));
-  store.cfg = Object.assign({}, store.cfg, part, part.settings ? { settings: Object.assign({}, store.cfg.settings, part.settings) } : {});
+  const lists = part.lists;
+  if (lists) part.lists = changesOnly(store.cfg.lists, lists).set; // each list on its own: two people can change two lists
+  store.cfg = Object.assign({}, store.cfg, part, lists ? { lists } : {}, part.settings ? { settings: Object.assign({}, store.cfg.settings, part.settings) } : {});
   changed();
   track(setDoc(doc(fs, 'config', 'main'), Object.assign({}, part, { _u: serverTimestamp() }), { merge: true }));
 }

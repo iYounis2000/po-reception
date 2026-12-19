@@ -7,7 +7,7 @@
  *        · calculated fields are never typed.
  */
 
-export const APP_VERSION = '4.3.4';
+export const APP_VERSION = '4.3.5';
 export const TZ = 'Asia/Gaza';
 
 /* ───────────── Collections (one per table) ───────────── */
@@ -210,6 +210,39 @@ export function department(S, types) {
   return '';
 }
 
+/* ───────────── Two people on the same record ───────────── */
+/** One way to write a value, to compare it: empty = not filled, a list = its text, and the order of the names inside an object does not matter. */
+function plain(v) {
+  if (v === undefined || v === null || v === '' || v === false) return '';
+  if (Array.isArray(v)) return v.every(x => typeof x !== 'object') ? v.join(', ') : v.map(plain).join(';');
+  if (typeof v === 'object') return '{' + Object.keys(v).sort().filter(k => plain(v[k]) !== '').map(k => k + '=' + plain(v[k])).join('|') + '}';
+  return String(v);
+}
+export const sameValue = (a, b) => plain(a) === plain(b);
+/** Only what is different in the new row: { set: {field: value}, remove: [fields] }. Saving only this keeps what other devices changed in the same row. */
+export function changesOnly(before, after) {
+  const set = {};
+  Object.keys(after).forEach(k => { if (after[k] !== undefined && !sameValue(before[k], after[k])) set[k] = after[k]; });
+  return { set, remove: Object.keys(before).filter(k => before[k] !== undefined && after[k] === undefined) };
+}
+const FIELD_NAMES = { DoneBy: 'Done by', FileURL: 'Link', FileName: 'Name', GeneralAssessmentInSurveyCTO: 'SurveyCTO general assessment', InSurveyCTO: 'Entered in SurveyCTO', LimbLevels: 'Limb levels', Phase: 'Prosthesis type', SessionTypes: 'What was done', StaffNames: 'Staff', ApptDate: 'Date', ApptSlot: 'Time', VisitDate: 'Date', WorkDate: 'Date' };
+const fieldName = f => FIELD_NAMES[f] || f.replace(/([a-z])([A-Z])/g, (m, a, b) => a + ' ' + b.toLowerCase());
+const shown = v => Array.isArray(v) && v.some(x => x && x.Limb) ? limbText(v) : plain(v) || '(empty)';
+/** An edit form that was open while the row changed on another device.
+ *  opened = the row when the form opened; now = the row as it is; was / vals = the form when it opened / when Save was pressed.
+ *  Not touched in the form → the other person's value is kept. Both changed it → a message; pressing Save again (known) keeps the form's value. */
+export function mergeEdit(opened, now, was, vals, known) {
+  const out = Object.assign({}, vals), clash = [];
+  Object.keys(vals).forEach(f => {
+    if (sameValue(now[f], opened[f]) || sameValue(vals[f], now[f])) return;
+    if (sameValue(vals[f], was[f])) { out[f] = now[f] ?? ''; return; }
+    if (f in known && sameValue(known[f], now[f])) return;
+    known[f] = now[f]; clash.push(fieldName(f) + ' is now "' + shown(now[f]) + '" (you have "' + shown(vals[f]) + '")');
+  });
+  if (clash.length) err('Someone else changed this while you had it open: ' + clash.join('; ') + '. Press Save again to keep yours, or Cancel to keep theirs.');
+  return out;
+}
+
 /* ───────────── Age & gender (saved on each row) ───────────── */
 export function ageAt(b, day) {
   day = ymd(day);
@@ -390,7 +423,7 @@ export function updateBen(S, id, changes) {
         writes.push([COLL[k], r[EVENTS[k].id], Object.assign({}, r, dm)]);
     }));
   }
-  return { writes, result: merged.RecordStatus };
+  return { writes, result: merged.RecordStatus, changes: diff(b, merged) };
 }
 
 /* ── Visits & assessments ── */
@@ -470,7 +503,10 @@ export function completeVisit(S, visitId, d) {
   }
   if (types.includes('Assessment')) {
     const has = rows(S, 'assess').find(a => isLive(a) && a.VisitID === visitId);
-    if (has) assessId = has.AssessID;
+    if (has) {
+      if (asList(d.SessionTypes).includes('Assessment')) err('This visit already has an assessment, saved a moment ago on another device. Untick Assessment here, save, then use Edit on that assessment to add what is missing.');
+      assessId = has.AssessID;
+    }
     else {
       const a = d.assessment || {};
       if (!a.Action) err('Assessment ticked: choose the Action (the decision after the assessment).');
@@ -659,7 +695,7 @@ export function updateDeviceWork(S, workId, w) {
 }
 
 /* ── Edit any record on the person's page. Each returns { writes, result: [list of 'Field: old → new'] } (the list goes to the change log). ── */
-const diff = (a, b) => Object.keys(b).filter(k => !['UpdatedAt', 'LimbLevels'].includes(k) && JSON.stringify(b[k] ?? '') !== JSON.stringify(a[k] ?? '')).map(k => k + ': ' + (a[k] ?? '') + ' → ' + (b[k] ?? ''));
+const diff = (a, b) => Object.keys(b).filter(k => !['UpdatedAt', 'LimbLevels', 'Limbs'].includes(k) && !sameValue(a[k], b[k])).map(k => k + ': ' + (a[k] ?? '') + ' → ' + (b[k] ?? ''));
 function liveRow(S, k, id) { const r = S[k].get(id) || err(EVENTS[k].label + ' not found.'); if (!isLive(r)) err('This ' + EVENTS[k].label.toLowerCase() + ' is voided.'); return r; }
 function pastDate(v, label) { const d = ymd(v); if (!isYmd(d) || !realDate(d)) err(label + ': date is not valid.'); if (d > today()) err(label + ' cannot be in the future.'); return d; }
 

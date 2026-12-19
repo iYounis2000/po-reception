@@ -56,7 +56,7 @@ await test('new device on slow internet never saves the default settings', async
 await test('settings of an older version are upgraded and keep their own values', async () => {
   const old = JSON.parse(JSON.stringify(mine)); delete old.settings.CfgVersion; old.lists.WorkType = ['New prosthesis', 'Repair'];
   const p = await open({ server: all({ main: { delay: 300, doc: old } }) }); await sleep(1200);
-  const w = await saved(p, 'config'); assert.equal(w.length, 1); assert.deepEqual(w[0].lists.Donor, ['CustomDonor']); assert.equal(w[0].staff, undefined); assert.ok(w[0].lists.WorkType.includes('Repair prosthesis'));
+  const w = await saved(p, 'config'); assert.equal(w.length, 1); assert.equal(w[0].lists.Donor, undefined); assert.equal(w[0].staff, undefined); await act(p, '.gear'); await sleep(100); assert.ok(await p.evaluate(() => document.querySelector('[data-list=Donor]').value === 'CustomDonor')); assert.ok(w[0].lists.WorkType.includes('Repair prosthesis'));
 });
 await test('saving staff saves only the staff', async () => {
   const p = await open({ server: all({ main: { doc: mine } }) }); await sleep(600); await act(p, '.gear'); await sleep(100); await act(p, '[data-act=saveStaff]'); await sleep(100);
