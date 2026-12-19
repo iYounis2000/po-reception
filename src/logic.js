@@ -7,7 +7,7 @@
  *        · calculated fields are never typed.
  */
 
-export const APP_VERSION = '4.3.8';
+export const APP_VERSION = '4.3.9';
 export const TZ = 'Asia/Gaza';
 
 /* ───────────── Collections (one per table) ───────────── */
@@ -394,7 +394,7 @@ function validateBen(S, r, was) {
   }
 }
 
-const EDITABLE_BEN = BEN_FIELDS.filter(f => !['NationalID', 'RegDate', 'AgeAtReg', 'AgeGroupAtReg', 'LimbSummary', 'RecordStatus', 'CreatedAt', 'UpdatedAt'].includes(f)).concat('RegBranch');
+const EDITABLE_BEN = BEN_FIELDS.filter(f => !['NationalID', 'RegDate', 'AgeAtReg', 'AgeGroupAtReg', 'LimbSummary', 'RecordStatus', 'CreatedAt', 'UpdatedAt'].includes(f)).concat('RegBranch', 'RegDate');
 
 export function register(S, d) {
   ['FullName', 'Phone', 'Address', 'Branch'].forEach(f => { if (!String(d[f] || '').trim()) err({ FullName: 'Name', Phone: 'Phone', Address: 'Address', Branch: 'Branch' }[f] + ' is required.'); });
@@ -407,7 +407,7 @@ export function register(S, d) {
   if (ex && ex.Status !== 'Moved') err('ID ' + id + ' is already registered (' + ex.FullName + ').');
   const t = today(), now = nowIso();
   const rec = { NationalID: id, RegDate: t, CreatedAt: now, UpdatedAt: now };
-  EDITABLE_BEN.forEach(f => { if (f !== 'Limbs' && !blank(d[f])) rec[f] = String(d[f]).trim(); });
+  EDITABLE_BEN.forEach(f => { if (f !== 'Limbs' && f !== 'RegDate' && !blank(d[f])) rec[f] = String(d[f]).trim(); });
   rec.Limbs = Array.isArray(d.Limbs) ? d.Limbs : [];
   validateBen(S, rec);
   const age = ageAt(rec, t);
@@ -431,13 +431,14 @@ export function updateBen(S, id, changes) {
   Object.keys(changes || {}).forEach(k => { if (EDITABLE_BEN.includes(k)) ch[k] = typeof changes[k] === 'string' ? changes[k].trim() : changes[k]; });
   if (ch.FullName === '' || ch.Phone === '') err('Name and phone cannot be empty.');
   if (ch.RegBranch) checkList(S, 'Branch', ch.RegBranch, 'Registered at', [b.RegBranch, b.Branch]); else delete ch.RegBranch;
+  if (ch.RegDate) ch.RegDate = pastDate(ch.RegDate, 'Registered on'); else delete ch.RegDate;
   const merged = Object.assign({}, b, ch);
   if (!Array.isArray(merged.Limbs)) merged.Limbs = limbsOf(b); // old one-side records become limb records
   ['AmputationLevel', 'Side', 'Cause', 'AmputationDate', 'HospitalName'].forEach(k => { delete merged[k]; });
   if ('DateOfBirth' in ch && blank(ch.DateOfBirth) && !('BirthYear' in ch)) merged.BirthYear = b.DateOfBirth ? '' : b.BirthYear;
   validateBen(S, merged, Object.assign({}, b, { Limbs: limbsOf(b) }));
   const demoChanged = ['Gender', 'DateOfBirth', 'BirthYear'].some(k => String(merged[k] || '') !== String(b[k] || ''));
-  if (demoChanged) { const age = ageAt(merged, b.RegDate); merged.AgeAtReg = age; merged.AgeGroupAtReg = ageGroup(S, age); }
+  if (demoChanged || merged.RegDate !== b.RegDate) { const age = ageAt(merged, merged.RegDate); merged.AgeAtReg = age; merged.AgeGroupAtReg = ageGroup(S, age); }
   merged.RecordStatus = missingFields(merged).length ? 'Incomplete' : 'Complete';
   merged.UpdatedAt = nowIso();
   const writes = [[COLL.bens, b.NationalID, merged]];
@@ -809,18 +810,38 @@ export function updateAssessment(S, id, a) {
   return { writes: [[COLL.assess, id, nr]], result: diff(r, nr) };
 }
 
-/** Past appointment: purpose, time, notes, and No-show ↔ Cancelled. (An attended one is linked to its visit.) */
+/** Any appointment that is not voided: date, time, purpose, branch, prosthesis type, status, notes. The status stays true to the visits:
+ *  Attended needs a visit that day (they are linked); any other status frees the visit it was linked to. */
 export function updatePastAppointment(S, id, a) {
   const ap = S.appts.get(id) || err('Appointment not found.');
   if (ap.Status === 'Voided') err('This appointment is voided.');
   checkList(S, 'ApptPurpose', a.Purpose, 'Purpose', ap.Purpose); checkList(S, 'ApptSlot', a.ApptSlot, 'Time', ap.ApptSlot);
-  let status = ap.Status;
-  if (a.Status && a.Status !== ap.Status) {
-    if (!['No-show', 'Cancelled'].includes(ap.Status) || !['No-show', 'Cancelled'].includes(a.Status)) err('Only No-show and Cancelled can be swapped. Attended comes from the visit.');
-    status = a.Status;
-  }
-  const nr = Object.assign({}, ap, { Purpose: a.Purpose || ap.Purpose, ApptSlot: a.ApptSlot || '', Status: status, Notes: a.Notes || '', UpdatedAt: nowIso() });
-  return { writes: [[COLL.appts, id, nr]], result: diff(ap, nr) };
+  checkList(S, 'Branch', a.Branch, '', ap.Branch); checkList(S, 'Phase', a.Phase, 'Prosthesis type', ap.Phase);
+  const date = ymd(a.ApptDate || ap.ApptDate), status = a.Status || ap.Status, t = today();
+  if (!isYmd(date) || !realDate(date)) err('Date is not valid.');
+  if (!['Scheduled', 'Attended', 'No-show', 'Cancelled'].includes(status)) err('Choose Scheduled, Attended, No-show or Cancelled.');
+  const nr = Object.assign({}, ap, { ApptDate: date, Purpose: a.Purpose || ap.Purpose, ApptSlot: a.ApptSlot || '', Branch: a.Branch || ap.Branch, Phase: a.Phase ?? ap.Phase ?? '',
+    Status: status, Notes: a.Notes || '', UpdatedAt: nowIso() });
+  const writes = [[COLL.appts, id, nr]];
+  const moved = date !== ap.ApptDate, linked = S.visits.get(ap.LinkedVisitID);
+  if (moved || status !== ap.Status) {
+    if (status === 'Scheduled' && date < t) err('Scheduled is for today or later. For a past date choose Attended, No-show or Cancelled.');
+    if ((status === 'Attended' || status === 'No-show') && date > t) err(status + ' cannot be in the future. Choose Scheduled or Cancelled.');
+    if (status === 'Scheduled' && rows(S, 'appts').some(r => r.ApptID !== id && r.NationalID === ap.NationalID && r.ApptDate === date && r.Status === 'Scheduled')) err('There is already another appointment on ' + date + '.');
+    let visit = null;
+    if (status === 'Attended') {
+      visit = rows(S, 'visits').find(v => isLive(v) && v.NationalID === ap.NationalID && v.VisitDate === date);
+      if (!visit) err('Attended needs a visit on ' + date + ', and there is none. Record the visit first, or change the date of their visit with Edit.');
+      const other = S.appts.get(visit.LinkedApptID);
+      if (other && other.ApptID !== id && other.Status === 'Attended') err('The visit on ' + date + ' already belongs to another appointment.');
+      if (visit.LinkedApptID !== id) writes.push([COLL.visits, visit.VisitID, Object.assign({}, visit, { LinkedApptID: id })]);
+    }
+    if (linked && linked !== visit && linked.LinkedApptID === id) writes.push([COLL.visits, linked.VisitID, Object.assign({}, linked, { LinkedApptID: '' })]);
+    nr.LinkedVisitID = visit ? visit.VisitID : '';
+    if (visit) nr.Branch = visit.Branch || nr.Branch; // counted where the visit happened
+    if (moved && status === 'Scheduled') Object.assign(nr, { CalledAt: '', CalledBy: '', MovedFrom: ap.ApptDate });
+  } else if (status === 'Attended' && isLive(linked) && nr.Branch !== ap.Branch && nr.Branch !== linked.Branch) err('An attended appointment counts at the branch of its visit. Change the branch of the visit with Edit.');
+  return { writes, result: diff(ap, nr) };
 }
 
 export function updateDocument(S, id, d) {
@@ -951,6 +972,37 @@ export function voidRow(S, k, rowId, reason) {
   }
   if (k === 'appts') writes[0][2].Status = 'Voided';
   return { writes, result: true, label: ev.label };
+}
+
+/** Undo a void. A visit comes back with the assessment and device work that were voided with it, and its appointment is Attended again. */
+export function restoreRow(S, k, rowId) {
+  const ev = EVENTS[k] || err('This row cannot be restored.');
+  const r = S[k].get(rowId) || err(rowId + ' not found.');
+  if (isLive(r)) err('This is not voided.');
+  const MARK = 'Voided: ', at = x => { const n = String(x.Notes || ''), i = n.lastIndexOf(MARK); return i === 0 || n.slice(i - 3, i) === ' | ' ? i : -1; };
+  const reason = x => at(x) < 0 ? '' : x.Notes.slice(at(x));
+  const back = x => Object.assign({}, x, { Status: 'OK', Notes: at(x) < 0 ? x.Notes || '' : x.Notes.slice(0, Math.max(0, at(x) - 3)), UpdatedAt: nowIso() });
+  const row = back(r), writes = [[COLL[k], rowId, row]];
+  if (k === 'visits') {
+    if (rows(S, 'visits').some(v => isLive(v) && v.NationalID === r.NationalID && v.VisitDate === r.VisitDate)) err('There is already another visit on ' + r.VisitDate + '. One person has one visit per day: add what is missing to that visit.');
+    const same = x => x.Status === 'Voided' && reason(x) === reason(r);
+    rows(S, 'assess').filter(a => a.VisitID === rowId && same(a)).slice(0, 1).forEach(a => writes.push([COLL.assess, a.AssessID, back(a)]));
+    rows(S, 'work').filter(w => w.LinkedVisitID === rowId && same(w)).forEach(w => writes.push([COLL.work, w.WorkID, back(w)]));
+    const ap = S.appts.get(r.LinkedApptID);
+    if (ap && ap.ApptDate === r.VisitDate && ['Scheduled', 'No-show'].includes(ap.Status)) writes.push(attended(ap, rowId, r.Branch));
+    else if (r.LinkedApptID && !(ap && ap.LinkedVisitID === rowId)) row.LinkedApptID = '';
+  }
+  if (k === 'assess' || k === 'work') {
+    const vis = S.visits.get(k === 'assess' ? r.VisitID : r.LinkedVisitID);
+    if (vis && !isLive(vis)) err('Its visit on ' + vis.VisitDate + ' is voided too. Undo the void of the visit first.');
+    if (k === 'assess' && rows(S, 'assess').some(a => isLive(a) && a.VisitID === r.VisitID)) err('This visit already has another assessment. Use Edit on that one.');
+    if (vis) {
+      const types = uniq(asList(vis.SessionTypes).concat(k === 'assess' ? ['Assessment'] : []));
+      const nv = Object.assign({}, vis, { SessionTypes: types.join(', '), Department: department(S, types) || 'P&O' });
+      if (!sameValue(nv.SessionTypes, vis.SessionTypes) || !sameValue(nv.Department, vis.Department)) writes.push([COLL.visits, vis.VisitID, nv]);
+    }
+  }
+  return { writes, result: ev.label };
 }
 
 /** Correct National ID (old → new): moves the person and every row to the new ID. The old record is kept as "Moved". */

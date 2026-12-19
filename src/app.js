@@ -293,7 +293,7 @@ const VIEWS = {
     const shown = H.filter(h => st.hist === 'All' || h.kind === st.hist);
     const row = h => `<div class="ev${live(h.r) ? '' : ' voided'}"><div class="evd">${esc(h.date)}</div>
       <div class="evb"><div>${chip(one[h.kind], KC[h.kind])} <b>${h.kind === 'Documents' ? h.text : esc(h.text)}</b> ${live(h.r) ? '' : chip(h.r.Status === 'Cancelled' ? 'cancelled' : 'voided', 'bad')}</div>${h.by ? `<span class="muted small">${esc(h.by)}</span>` : ''}</div>
-      <div class="eva">${h.extra}${editBtn(h)}${h.k && P.isLive(h.r) ? ` <button class="link" data-act="void" data-k="${h.k}" data-id="${h.r[P.EVENTS[h.k].id]}" title="Entered by mistake? Void it">void</button>` : ''}</div></div>`;
+      <div class="eva">${h.extra}${editBtn(h)}${h.k && P.isLive(h.r) ? ` <button class="link" data-act="void" data-k="${h.k}" data-id="${h.r[P.EVENTS[h.k].id]}" title="Entered by mistake? Void it">void</button>` : ''}${h.k && !P.isLive(h.r) ? ` <button data-act="restore" data-k="${h.k}" data-id="${h.r[P.EVENTS[h.k].id]}">Undo void</button>` : ''}</div></div>`;
     return `<div class="row between head"><div><a href="#" data-act="back" class="small">← Back</a><h2><span dir="auto">${esc(b.FullName)}</span></h2>
       <div class="muted">ID ${esc(id)} ${P.isTempId(id) ? chip('temporary ID', 'warn') : ''} · ${chip(s.CurrentStatus || 'Registered')} ${s.Active === 'Yes' ? chip('active', 'green') : chip('not active')} ${b.AgeGroupNow ? chip(b.AgeGroupNow, 'blue') : ''} ${s.Flag ? chip(s.Flag, 'warn') : ''}
       · last visit ${esc(s.LastVisitDate || '—')}${cases.length > 1 || s.CurrentStatus === 'Discharged' ? ' · case ' + s.CaseNo + (cases.length > 1 ? ' of ' + cases.length : '') : ''} ${neverChip(id)}</div></div>
@@ -783,6 +783,7 @@ const ACT = {
       { n: 'Phone', l: 'Phone', t: 'tel', req: true, v: b.Phone || '' },
       { n: 'Address', l: 'Address', v: b.Address || '' },
       ...BRANCH_FIELDS(b),
+      { n: 'RegDate', l: 'Registered on', t: 'date', v: b.RegDate || '', hint: 'Counted as a new beneficiary in this month.' },
       { n: 'RegBranch', l: 'Registered at', t: 'radio', list: 'Branch', v: P.branchOf(S, 'bens', b), hint: 'Counted as a new beneficiary here. Change it only if the wrong branch was chosen when registering. If they moved to another branch, leave it.' },
       ...BEN_EXTRA.map(f => Object.assign({}, f, { v: b[f.n] || '' })), DOB_FIELD(b), ...limbFields(P.limbsOf(b)), ...BEN_LATER.map(f => Object.assign({}, f, { v: b[f.n] || '' }))
     ].map(f => f.t === 'h' ? Object.assign({}, f, { v: undefined }) : f), (v, was) => {
@@ -974,10 +975,13 @@ const ACT = {
   editPastAppt: d => {
     const ap = S.appts.get(d.id);
     const edit = editing('appts', d.id);
-    openForm('Edit appointment', who(ap.NationalID) + ' · ' + esc(ap.ApptDate) + ' · ' + esc(ap.Status) + '<br><span class="muted">A past appointment keeps its date. Book a new one for a new date.</span>', [
+    openForm('Edit appointment', who(ap.NationalID) + ' · ' + esc(ap.ApptDate) + ' · ' + esc(ap.Status) + '<br><span class="muted">Attended needs a visit on that date. To plan another appointment, use Book appointment.</span>', [
+      { n: 'ApptDate', l: 'Date', t: 'date', req: true, v: ap.ApptDate },
       { n: 'Purpose', l: 'Purpose', t: 'radio', wide: true, list: () => uniqL(lists().ApptPurpose.concat([ap.Purpose])), v: ap.Purpose },
       { n: 'ApptSlot', l: 'Time', t: 'radio', list: 'ApptSlot', v: ap.ApptSlot || '' },
-      { n: 'Status', l: 'Status', t: 'radio', list: ['No-show', 'Cancelled'], v: ap.Status, show: () => ['No-show', 'Cancelled'].includes(ap.Status) },
+      { n: 'Status', l: 'Status', t: 'radio', wide: true, list: ['Scheduled', 'Attended', 'No-show', 'Cancelled'], v: ap.Status },
+      { n: 'Branch', l: 'Branch', t: 'radio', list: 'Branch', v: ap.Branch || '' },
+      { n: 'Phase', l: 'Prosthesis type', t: 'radio', list: 'Phase', v: ap.Phase || '' },
       { n: 'Notes', l: 'Notes', t: 'textarea', wide: true, v: ap.Notes || '' }
     ], (x, was) => saveEdit(P.updatePastAppointment(S, d.id, edit(x, was)), 'Edit appointment', ap.NationalID + ' ' + d.id));
   },
@@ -1065,9 +1069,12 @@ const ACT = {
     { n: 'newId', l: 'Correct National ID', req: true, hint: v => v.newId && v.newId.length === 9 ? (P.validId(v.newId) ? '✓ ID is correct' : '✗ Not correct') : '' }
   ], v => { const nid = apply(P.correctId(S, d.id, v.newId), 'Correct ID', d.id + ' → ' + v.newId); go('ben', { benId: nid }); return 'ID changed to ' + nid; }, 'Change ID'),
 
-  void: d => openForm('Void ' + (P.EVENTS[d.k] || {}).label, `${esc(d.id)}<br><span class="muted">Nothing is deleted. The row stays, marked Voided, and is left out of reports.${d.k === 'visits' ? ' Its assessment and device work are voided too.' : ''}</span>`,
+  void: d => openForm('Void ' + (P.EVENTS[d.k] || {}).label, `${esc(d.id)}<br><span class="muted">Nothing is deleted. The row stays, marked Voided, and is left out of reports. You can undo it from the person's history.${d.k === 'visits' ? ' Its assessment and device work are voided too.' : ''}</span>`,
     [{ n: 'reason', l: 'Reason', req: true, wide: true }],
     v => { apply(P.voidRow(S, d.k, d.id, v.reason), 'Void', d.k + ' ' + d.id + ': ' + v.reason); return 'Voided'; }, 'Void'),
+
+  restore: d => openForm('Undo void · ' + (P.EVENTS[d.k] || {}).label, `${esc(d.id)}<br><span class="muted">It counts in the reports again.${d.k === 'visits' ? ' The assessment and device work voided with it come back too.' : ''}</span>`, [],
+    () => { apply(P.restoreRow(S, d.k, d.id), 'Undo void', d.k + ' ' + d.id); return 'Restored'; }, 'Undo void'),
 
   runReport: () => {
     const f = Object.fromEntries(new FormData($('#repForm')).entries());
