@@ -413,6 +413,15 @@ function callsView() {
       : '<section><p class="muted">No appointments on this day.</p></section>'}`;
 }
 
+/** Visits marked "referred" but with no referral saved (before v4.3.11 the visit outcome did not make one). */
+function missingRefs() {
+  const m = P.missingReferrals(S).filter(v => !st.branch || v.Branch === st.branch);
+  if (!m.length) return '';
+  return `<section class="note warn"><h3>Visits marked referred, with no referral saved <span class="n">${m.length}</span></h3>
+    <p class="small">These visits have a "referred" outcome or action but no row here. Press Add referral to save it (Pending), with the visit's date.</p>
+    ${table(['Visit date', 'Name', 'Marked as', ''], m.slice(0, 100).map(v => `<tr><td>${esc(v.VisitDate)}</td><td>${nameLink(v.NationalID, v.FullName)}</td><td class="small">${esc(v.Why)}</td>
+      <td class="acts"><button class="primary" data-act="refFromVisit" data-id="${esc(v.VisitID)}">Add referral</button></td></tr>`))}</section>`;
+}
 function refsView() {
   const f = st.rf;
   const list = P.referralList(S, Object.assign({}, f, { branch: st.branch }));
@@ -424,6 +433,7 @@ function refsView() {
     <div class="frow" data-f="rf">${monthSel(f.month)}${branchSel(st.branch)}${fsel('org', 'Organization', opts(uniqL(lists().RefOrganization.concat(P.rows(S, 'refs').map(r => r.Organization).filter(Boolean)))), f.org)}
       ${fsel('outcome', 'Outcome', opts(lists().RefOutcome), f.outcome)}${fsel('direction', 'Direction', opts(lists().RefDirection), f.direction)}
       ${any ? '<button data-act="clearF" data-f="rf">Clear</button>' : ''}<button data-act="xlRefs">Excel</button></div>
+    ${missingRefs()}
     <section>${table(['Date', 'Name', 'Branch', 'Direction', 'Organization', 'Reason', 'Outcome', ''], list.slice(0, 500).map(r => `<tr><td>${esc(r.RefDate)}</td><td>${nameLink(r.NationalID, r.FullName)}</td><td>${esc(r.Branch)}</td>
       <td>${esc(r.Direction)}</td><td>${esc(r.Organization)}</td><td class="small" dir="auto">${esc(r.Reason)}</td>
       <td>${chip(r.Outcome, r.Outcome === 'Successful' ? 'green' : r.Outcome === 'Pending' ? 'warn' : '')}${r.Outcome === 'Pending' ? ' <span class="muted small">' + r.DaysWaiting + ' days</span>' : r.OutcomeDate ? ' <span class="muted small">' + esc(r.OutcomeDate) + '</span>' : ''}</td>
@@ -658,6 +668,13 @@ function newVisitDialog() {
   $('#vq').focus();
 }
 
+/** Referral fields shown in visit forms when the outcome / action is "refer out": saved in Referrals as Pending. */
+const referFields = show => [
+  { n: 'RefOrganization', l: 'Referred to (organisation)', t: 'select', list: 'RefOrganization', req: true, show, hint: 'Saved in Referrals as Pending. Set the outcome there later.' },
+  { n: 'RefFocalPoint', l: 'Focal point', show },
+  { n: 'RefReason', l: 'Referral reason', t: 'textarea', wide: true, show }
+];
+const referOf = v => v.RefOrganization ? { Organization: v.RefOrganization, FocalPoint: v.RefFocalPoint, Reason: v.RefReason } : null;
 const ACT = {
   nav: d => { $('#gq').value = ''; st.q = ''; if (d.sub) st.sub[d.view] = d.sub; go(d.view); },
   sub: d => { st.sub[d.view] = d.sub; render(); },
@@ -669,9 +686,10 @@ const ACT = {
     const edit = editing('visits', d.id);
     openForm('Finish visit', who(v.NationalID) + `<br><span class="muted">Done: ${esc(v.SessionTypes || 'nothing recorded yet')}. Choose the outcome after the session.</span>`, [
       { n: 'VisitOutcome', l: 'Visit outcome', t: 'radio', list: 'VisitOutcome', req: true, wide: true },
+      ...referFields(x => P.isReferOut(x.VisitOutcome) && !P.visitReferral(S, d.id)),
       { n: 'Notes', l: 'Notes', t: 'textarea', wide: true },
       { t: 'html', html: () => P.hasAssessment(S, v.NationalID) || P.asList(v.SessionTypes).includes('Assessment') ? '' : '<p class="note warn wide">This person has never had a P&amp;O assessment. Everyone should see P&amp;O at least once: record an assessment or book one.</p>' }
-    ], (x, was) => { edit({ VisitOutcome: x.VisitOutcome }, was); apply(P.setVisitOutcome(S, d.id, x.VisitOutcome, x.Notes), 'Visit outcome', d.id); return 'Visit finished · ' + x.VisitOutcome; }, 'Finish visit');
+    ], (x, was) => { edit({ VisitOutcome: x.VisitOutcome }, was); const r = apply(P.setVisitOutcome(S, d.id, x.VisitOutcome, x.Notes, referOf(x)), 'Visit outcome', d.id); return 'Visit finished · ' + x.VisitOutcome + (typeof r === 'string' ? ' · referral saved (Pending)' : ''); }, 'Finish visit');
   },
   refEdit: d => {
     const r = S.refs.get(d.id);
@@ -873,7 +891,8 @@ const ACT = {
       { t: 'h', l: '4 · Donor, notes and outcome' },
       { n: 'Donor', l: 'Donor', t: 'select', list: 'Donor', v: visit.Donor || S.cfg.settings.DefaultDonor },
       { n: 'Notes', l: 'Notes', t: 'textarea', wide: true },
-      { n: 'VisitOutcome', l: 'Visit outcome (after the session)', t: 'radio', list: 'VisitOutcome', wide: true, v: visit.VisitOutcome || '', hint: 'Leave empty if the session is not over yet: the visit stays open on Today.' }
+      { n: 'VisitOutcome', l: 'Visit outcome (after the session)', t: 'radio', list: 'VisitOutcome', wide: true, v: visit.VisitOutcome || '', hint: 'Leave empty if the session is not over yet: the visit stays open on Today.' },
+      ...referFields(v => (P.isReferOut(v.VisitOutcome) || (isA(v) && P.isReferOut(v.Action))) && !P.visitReferral(S, d.id))
     ], (v, was) => {
       // donor, prosthesis type and outcome are single values: keep another device's change, or ask. Sessions, staff and notes are added to what is there.
       Object.assign(v, edit({ Donor: v.Donor, Phase: v.Phase, VisitOutcome: v.VisitOutcome }, was));
@@ -884,12 +903,12 @@ const ACT = {
       const work = v.workType !== 'None' ? { WorkType: v.workType, Limbs: v.Limbs, Components: P.isMaintType(v.workType) ? [] : v.Components, DeviceSource: v.DeviceSource, Item: v.Item, CertificateArchived: v.CertificateArchived, Phase: v.Phase, DoneBy: v.DoneBy, Received: v.Received } : null;
       const r = apply(P.completeVisit(S, d.id, {
         SessionTypes: v.SessionTypes, MHPSSFormat: v.MHPSSFormat, StaffInvolved: v.roles, StaffNames: names, Phase: P.phaseOfType(v.workType) || v.Phase, Donor: v.Donor, Notes: v.Notes, work,
-        VisitOutcome: v.VisitOutcome !== (S.visits.get(d.id).VisitOutcome || '') ? v.VisitOutcome : '',
+        VisitOutcome: v.VisitOutcome !== (S.visits.get(d.id).VisitOutcome || '') ? v.VisitOutcome : '', referral: referOf(v),
         assessment: { AssessedBy: v.AssessedBy, Physio: v.Physio, Diagnosis: v.Diagnosis, AssessOutcome: v.AssessOutcome, Action: v.Action, SurgerySinceLast: v.SurgerySinceLast, SurgeryType: v.SurgeryType, SurgeryDate: v.SurgeryDate, SurgeryLimbs: v.SurgeryLimbs,
           LimbLevels: bv.limbs.map((l, i) => ({ Limb: l.Limb, Level: v['al' + i] || '' })) }
       }), 'Visit', d.id);
       if (st.view !== 'today' && st.view !== 'ben') go('today');
-      return (v.VisitOutcome && !visit.VisitOutcome ? 'Visit finished' : 'Saved') + (r.department ? ' · ' + r.department : '') + (r.assessId ? ' · assessment added' : '') + (r.workIds.length ? ' · device work added' + (r.workIds.length > 1 ? ' (' + r.workIds.length + ' rows, one per limb)' : '') : '');
+      return (v.VisitOutcome && !visit.VisitOutcome ? 'Visit finished' : 'Saved') + (r.department ? ' · ' + r.department : '') + (r.assessId ? ' · assessment added' : '') + (r.workIds.length ? ' · device work added' + (r.workIds.length > 1 ? ' (' + r.workIds.length + ' rows, one per limb)' : '') : '') + (r.refId ? ' · referral saved (Pending)' : '');
     }, 'Save visit');
   },
 
@@ -948,8 +967,9 @@ const ACT = {
       { n: 'Phase', l: 'Prosthesis type', t: 'radio', list: 'Phase', v: v.Phase || '' },
       { n: 'Donor', l: 'Donor', t: 'select', list: () => uniqL(lists().Donor.concat(v.Donor ? [v.Donor] : [])), v: v.Donor || '' },
       { n: 'VisitOutcome', l: 'Visit outcome', t: 'radio', wide: true, list: () => uniqL(lists().VisitOutcome.concat(v.VisitOutcome ? [v.VisitOutcome] : [])), v: v.VisitOutcome || '' },
+      ...referFields(x => x.VisitOutcome !== (v.VisitOutcome || '') && P.isReferOut(x.VisitOutcome) && !P.visitReferral(S, d.id)),
       { n: 'Notes', l: 'Notes', t: 'textarea', wide: true, v: v.Notes || '' }
-    ], (x, was) => { return saveEdit(P.updateVisit(S, d.id, edit(x, was)), 'Edit visit', v.NationalID + ' ' + d.id); });
+    ], (x, was) => { const strip = o => { const c = Object.assign({}, o); ['RefOrganization', 'RefFocalPoint', 'RefReason'].forEach(k => delete c[k]); return c; }; return saveEdit(P.updateVisit(S, d.id, Object.assign(edit(strip(x), strip(was)), { referral: referOf(x) })), 'Edit visit', v.NationalID + ' ' + d.id); });
   },
   editAssess: d => {
     const a = S.assess.get(d.id);
@@ -1040,6 +1060,13 @@ const ACT = {
     { n: 'Notes', l: 'Notes', t: 'textarea', wide: true }
   ], v => { apply(P.addReferral(S, Object.assign({ NationalID: d.id, Branch: st.branch || undefined }, v)), 'Referral', d.id); return 'Referral saved (Pending)'; }),
 
+  refFromVisit: d => {
+    const v = S.visits.get(d.id);
+    openForm('Add referral', who(v.NationalID) + ` · visit ${esc(v.VisitDate)}<br><span class="muted">Saved as Pending, Direction Out, dated the visit day.</span>`, referFields(), x => {
+      apply(P.addReferral(S, { NationalID: v.NationalID, RefDate: v.VisitDate, Branch: v.Branch || undefined, Direction: 'Out', Organization: x.RefOrganization, FocalPoint: x.RefFocalPoint, Reason: x.RefReason || v.VisitOutcome, LinkedVisitID: v.VisitID }), 'Referral', v.NationalID);
+      return 'Referral saved (Pending)';
+    });
+  },
   refOutcome: d => {
     const r = S.refs.get(d.id);
     const edit = editing('refs', d.id);
