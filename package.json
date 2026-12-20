@@ -4,7 +4,7 @@
   "description": "",
   "main": "index.js",
   "scripts": {
-    "test": "node test/logic.test.mjs && node test/limbs.test.mjs && node test/v43.test.mjs && node test/v434.test.mjs && node test/fixes.test.mjs && node test/merge.test.mjs && node test/review.test.mjs && node test/drift.test.mjs && node test/offline.test.mjs && node test/fulledit.test.mjs && node test/import.test.mjs",
+    "test": "node test/logic.test.mjs && node test/limbs.test.mjs && node test/v43.test.mjs && node test/v434.test.mjs && node test/fixes.test.mjs && node test/merge.test.mjs && node test/review.test.mjs && node test/drift.test.mjs && node test/offline.test.mjs && node test/fulledit.test.mjs && node test/import.test.mjs && node test/referral.test.mjs",
     "test:sync": "node test/sync.mjs",
     "test:emulator": "node test/emulator.mjs",
     "build": "node build.mjs",

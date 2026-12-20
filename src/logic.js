@@ -7,7 +7,7 @@
  *        · calculated fields are never typed.
  */
 
-export const APP_VERSION = '4.3.10';
+export const APP_VERSION = '4.3.11';
 export const TZ = 'Asia/Gaza';
 
 /* ───────────── Collections (one per table) ───────────── */
@@ -576,18 +576,23 @@ export function completeVisit(S, visitId, d) {
       }]);
     }
   }
-  return { writes, result: { visitId, assessId, workId, workIds, department: nv.Department } };
+  const newAction = assessId && !rows(S, 'assess').some(a => a.AssessID === assessId) ? (d.assessment || {}).Action : '';
+  const why = d.VisitOutcome && isReferOut(d.VisitOutcome) ? d.VisitOutcome : isReferOut(newAction) ? 'Assessment: ' + newAction : '';
+  const refW = referFromVisit(S, nv, why, d.referral);
+  writes.push(...refW);
+  return { writes, result: { visitId, assessId, workId, workIds, department: nv.Department, refId: refW.length ? refW[0][1] : '' } };
 }
 
 /** Finish a visit: the outcome after the session (from the editable Visit outcome list). */
-export function setVisitOutcome(S, visitId, outcome, notes) {
+export function setVisitOutcome(S, visitId, outcome, notes, referral) {
   const v = S.visits.get(visitId) || err('Visit not found.');
   if (!isLive(v)) err('This visit is voided.');
   if (!outcome) err('Choose the visit outcome.');
   checkList(S, 'VisitOutcome', outcome, 'Visit outcome');
   const nv = Object.assign({}, v, { VisitOutcome: outcome, OutcomeAt: nowIso() });
   if (notes) nv.Notes = v.Notes ? v.Notes + ' | ' + notes : notes;
-  return { writes: [[COLL.visits, visitId, nv]], result: true };
+  const refW = referFromVisit(S, nv, isReferOut(outcome) ? outcome : '', referral);
+  return { writes: [[COLL.visits, visitId, nv]].concat(refW), result: refW.length ? refW[0][1] : true };
 }
 /** Has this person ever had a P&O assessment? (rule: everyone sees P&O at least once) */
 export function hasAssessment(S, id) { return rows(S, 'assess').some(a => isLive(a) && a.NationalID === id); }
@@ -768,6 +773,7 @@ export function updateVisit(S, id, d) {
     Department: department(S, types) || (hasWork ? 'P&O' : ''), Donor: d.Donor || v.Donor, Phase: d.Phase || '', VisitOutcome: d.VisitOutcome || '', Notes: d.Notes || '', UpdatedAt: nowIso() }, demo(S, b, date));
   if (nv.VisitOutcome && !v.VisitOutcome) nv.OutcomeAt = nowIso();
   const writes = [[COLL.visits, id, nv]];
+  if (nv.VisitOutcome !== v.VisitOutcome && isReferOut(nv.VisitOutcome)) writes.push(...referFromVisit(S, nv, nv.VisitOutcome, d.referral));
   // a new date or branch moves its assessment and device work too (counted where and when the visit happened)
   if (date !== v.VisitDate || nv.Branch !== v.Branch) {
     rows(S, 'assess').filter(a => isLive(a) && a.VisitID === id).forEach(a => writes.push([COLL.assess, a.AssessID, Object.assign({}, a, { AssessDate: date, Branch: nv.Branch })]));
@@ -873,8 +879,31 @@ export function addReferral(S, r) {
   return { writes: [[COLL.refs, id, {
     RefID: id, NationalID: b.NationalID, RefDate: date, Branch: branch, Direction: r.Direction, Organization: String(r.Organization).trim(),
     FocalPoint: r.FocalPoint || '', Reason: r.Reason || '', Outcome: 'Pending', OutcomeDate: '', InSurveyCTO: '',
-    Notes: r.Notes || '', Status: 'OK', CreatedAt: nowIso()
+    Notes: r.Notes || '', LinkedVisitID: r.LinkedVisitID || '', Status: 'OK', CreatedAt: nowIso()
   }]], result: id };
+}
+/** A visit outcome or assessment action that sends the person to another organisation. */
+export const isReferOut = x => /another organi[sz]ation|refer(red)? out/i.test(String(x || ''));
+/** The referral a visit made (saved with it when the outcome or the assessment action is "refer out"). */
+export const visitReferral = (S, visitId) => rows(S, 'refs').find(r => isLive(r) && r.LinkedVisitID === visitId);
+/** Referral rows for a visit whose outcome / assessment action is "refer out" and that has none yet. Empty when not needed. */
+function referFromVisit(S, v, why, ref) {
+  if (!why || visitReferral(S, v.VisitID)) return [];
+  ref = ref || {};
+  if (!String(ref.Organization || '').trim()) err(why + ': choose the organisation the person is referred to. It is saved in Referrals as Pending.');
+  const dl = L(S).RefDirection || [];
+  const dir = dl.includes('Out') || !dl.length ? 'Out' : (dl.find(x => /out/i.test(x)) || 'Out');
+  return addReferral(S, { NationalID: v.NationalID, RefDate: v.VisitDate, Branch: v.Branch || undefined, Direction: dir, Organization: ref.Organization,
+    FocalPoint: ref.FocalPoint, Reason: ref.Reason || why, Notes: ref.Notes, LinkedVisitID: v.VisitID }).writes;
+}
+/** Visits marked "referred to another organisation" (or assessment action "Refer out") with no referral saved: they were saved before v4.3.11. */
+export function missingReferrals(S) {
+  const outs = rows(S, 'refs').filter(r => isLive(r) && r.Direction !== 'In');
+  const act = new Map(); rows(S, 'assess').filter(a => isLive(a) && isReferOut(a.Action)).forEach(a => act.set(a.VisitID, a.Action));
+  return rows(S, 'visits').filter(v => isLive(v) && (isReferOut(v.VisitOutcome) || act.has(v.VisitID)))
+    .filter(v => !outs.some(r => r.LinkedVisitID === v.VisitID || (r.NationalID === v.NationalID && String(r.RefDate) >= String(v.VisitDate))))
+    .map(v => Object.assign({}, v, { FullName: (S.bens.get(v.NationalID) || {}).FullName || v.NationalID, Why: isReferOut(v.VisitOutcome) ? v.VisitOutcome : 'Assessment: ' + act.get(v.VisitID) }))
+    .sort((a, b) => String(b.VisitDate).localeCompare(String(a.VisitDate)));
 }
 export function setReferralOutcome(S, refId, d) {
   const r = S.refs.get(refId) || err('Referral not found.');
@@ -1270,7 +1299,7 @@ export const EXPORT_COLUMNS = {
   assess: ['AssessID', 'VisitID', 'NationalID', 'AssessDate', 'Branch', 'Phase', 'Donor', 'AssessedBy', 'Physio', 'Diagnosis', 'AssessOutcome', 'Action', 'SurgerySinceLast', 'SurgeryDate', 'SurgeryType', 'SurgeryLimbs', 'CurrentAmputationLevel', 'Notes', 'Status', 'CreatedAt'],
   appts: ['ApptID', 'NationalID', 'ApptDate', 'ApptSlot', 'Branch', 'Purpose', 'Phase', 'Status', 'CalledAt', 'CalledBy', 'LinkedVisitID', 'Notes', 'CreatedAt'],
   work: ['WorkID', 'NationalID', 'WorkDate', 'CaseNo', 'Branch', 'Center', 'Phase', 'Donor', 'WorkType', 'DoneBy', 'Received', 'Limb', 'LimbLevel', 'DeviceSource', 'Components', 'Quantity', 'Item', 'CertificateArchived', 'Gender', 'AgeAtEvent', 'AgeGroup', 'LinkedVisitID', 'Notes', 'Status', 'CreatedAt'],
-  refs: ['RefID', 'NationalID', 'RefDate', 'Branch', 'Direction', 'Organization', 'FocalPoint', 'Reason', 'Outcome', 'OutcomeDate', 'InSurveyCTO', 'Notes', 'Status', 'CreatedAt'],
+  refs: ['RefID', 'NationalID', 'RefDate', 'Branch', 'Direction', 'Organization', 'FocalPoint', 'Reason', 'Outcome', 'OutcomeDate', 'InSurveyCTO', 'Notes', 'LinkedVisitID', 'Status', 'CreatedAt'],
   closures: ['ClosureID', 'NationalID', 'ClosureDate', 'Branch', 'Reason', 'Notes', 'Status', 'CreatedAt'],
   docs: ['DocID', 'NationalID', 'DocDate', 'DocType', 'FileName', 'FileURL', 'Notes', 'Status', 'CreatedAt']
 };

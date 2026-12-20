@@ -59,7 +59,7 @@ const appt = (S, id, date, status = 'Scheduled') => { const a = { ApptID: 'AP-' 
   const r = apply(S, P.completeVisit(S, vid, { SessionTypes: ['Assessment', 'Physiotherapy'], assessment: { Action: 'Start casting' } }));
   apply(S, P.voidRow(S, 'assess', r.assessId, 'wrong person'));
   assert.deepEqual(P.asList(S.visits.get(vid).SessionTypes), ['Physiotherapy']);
-  apply(S, P.completeVisit(S, vid, { VisitOutcome: P.DEFAULT_LISTS.VisitOutcome[0] }));
+  apply(S, P.completeVisit(S, vid, { VisitOutcome: P.DEFAULT_LISTS.VisitOutcome[2] }));
   assert.ok(S.visits.get(vid).VisitOutcome);
   assert.throws(() => P.completeVisit(S, vid, { SessionTypes: ['Assessment'] }), /choose the Action/);
   const r2 = apply(S, P.completeVisit(S, vid, { SessionTypes: ['Assessment'], assessment: { Action: 'Start casting' } }));
